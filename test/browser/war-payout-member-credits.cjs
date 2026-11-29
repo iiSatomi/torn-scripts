@@ -32,7 +32,7 @@ const html='<html><head></head><body><aside id="sidebar"><div class="status-icon
   await page.click('#twpc-credit-reviewed');await page.click('#twpc-credit-lock');
   await page.waitForFunction(()=>document.querySelectorAll('#twpc-credit-members tbody tr').length===2);
   assert.equal(await page.$eval('#twpc-credit-next',e=>e.disabled),true,'no native credit form must leave credit actions disabled');
-  assert.ok(await page.$eval('#twpc-credit-note',e=>e.textContent.length>0));
+  await page.waitForFunction(()=>document.querySelector('#twpc-credit-note').textContent.includes('Funds'));
   assert.equal(await page.$eval('#twpc-credit-summary',e=>e.textContent.includes('$200')),true);
   await page.click('#twpc-tab-calculator');await set('twpc-rate-hits','200');await page.click('#twpc-tab-credits');
   assert.equal(await page.$eval('#twpc-credit-summary',e=>e.textContent.includes('$200')),true,'locked amounts remain independent of live calculator changes');
@@ -59,6 +59,9 @@ const html='<html><head></head><body><aside id="sidebar"><div class="status-icon
   assert.equal(await page.$eval('[class*=editBalanceWrap]',e=>e.firstChild.textContent),'$110.25','uses locked $100 and preserves native balance');
   await page.click('#twpc-credit-next');await page.waitForFunction(()=>document.getElementById('twpc-credit-summary').textContent.includes('2/2'));assert.equal(await page.$eval('body',e=>e.dataset.nativeSaves),'2');
   assert.equal(await page.$eval('#twpc-credit-next',e=>e.disabled),true,'finished queue never sends more credits');
+  await page.waitForFunction(()=>!document.getElementById('twpc-dialog').hidden);
+  assert.match(await page.locator('#twpc-credit-note').textContent(),/No pending member credits/);
+  assert.doesNotMatch(await page.locator('#twpc-credit-note').textContent(),/Funds|Ready for one member credit/);
   assert.deepEqual(errors,[]);await page.close();
   // Exercise trusted-click UI wiring with an explicitly synthetic adapter.
   // This is not evidence for Torn's native form selectors or submit flow.
@@ -92,6 +95,13 @@ const html='<html><head></head><body><aside id="sidebar"><div class="status-icon
   await harness.waitForFunction(()=>document.getElementById('twpc-credit-members').textContent.includes('Needs review'));
   assert.equal(await harness.$eval('#twpc-credit-next',e=>e.disabled),true);assert.equal(await harness.$eval('body',e=>e.dataset.submits),'3');
   assert.ok(await harness.$eval('#twpc-credit-members',e=>e.textContent.includes('Needs review')));
+  assert.match(await harness.locator('#twpc-credit-note').textContent(),/needs review/i);
+  await harness.getByRole('button',{name:'Verified not credited',exact:true}).click();
+  await harness.getByRole('button',{name:'Skip',exact:true}).click();
+  await harness.waitForSelector('#twpc-credit-members tr[data-status="skipped"]');
+  assert.match(await harness.locator('#twpc-credit-note').textContent(),/No pending member credits.*check the credit statuses/i);
+  assert.match(await harness.locator('#twpc-credit-summary').textContent(),/2\/3 members credited/);
+  assert.equal(await harness.$eval('body',e=>e.dataset.submits),'3','reconciling and skipping do not submit again');
   await harness.close();console.log('PASS member credit tab / locked snapshot / missing-native-form guard / four viewports / trusted click sequence / unknown-result stop');
  }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
