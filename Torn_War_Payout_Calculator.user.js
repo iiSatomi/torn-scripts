@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn War Payout Calculator
 // @namespace    isatomi.torn.war-payout-calculator
-// @version      1.8.3
+// @version      1.8.4
 // @updateURL    https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_War_Payout_Calculator.meta.js
 // @downloadURL  https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_War_Payout_Calculator.user.js
 // @description  Standalone Script Hub war payouts, saved reports, cache estimates and secure weighted raffles.
@@ -32,7 +32,7 @@
 (function () {
 'use strict';
 if (window.top !== window.self) return;
-const WAR_PAYOUT_RELEASE_VERSION = "1.8.3";
+const WAR_PAYOUT_RELEASE_VERSION = "1.8.4";
 // Public appearance data only. These functions are bundled into userscripts.
 function normalizeScriptUiTheme(raw) {
   const record=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
@@ -2566,8 +2566,7 @@ function createWarPayoutCreditUI({dialog,env,readDraft,awake,onMessage,onLayout=
     const creditingEntry=entries.find(entry=>entry.status==='crediting');
     find('next').textContent=run.busy&&creditingEntry?`Crediting ${creditingEntry.name} — wait for confirmation`:run.blocked&&!run.busy?'Review the uncertain credit first':next?`Credit next: ${next.name} [${next.id}] — ${money(next.amount)}`:pending.length?'No eligible pending member on this page':'No pending member credits';
     find('next').disabled=!next||!!run.busy||!!run.blocked||!available(run,next);
-    const inspection=nativeAdapter.inspect(run.scope,next);
-    if(owner&&active)note(run.busy?'A payout operation is in progress. Wait for its result.':run.blocked?'A credit result needs review. Check Torn\u2019s balance/history and reconcile it before continuing.':inspection.reason||'Ready for one member credit per click.');
+    if(owner&&active)note(run.busy?'A payout operation is in progress. Wait for its result.':run.blocked?'A credit result needs review. Check Torn\u2019s balance/history and reconcile it before continuing.':!pending.length?'No pending member credits in this run. Check the credit statuses before sharing.':nativeAdapter.inspect(run.scope,next).reason||'Ready for one member credit per click.');
     for(const entry of entries){
       const row=el('tr');row.dataset.status=entry.status;for(const value of [`${entry.name} [${entry.id}]`,entry.hits??entry.counts?.hits??0,entry.losses??entry.counts?.losses??0,money(entry.amount),statuses[entry.status]||entry.status])row.append(el('td',String(value)));
       const cell=el('td');const disabled=!owner||!active||!!run.busy;
