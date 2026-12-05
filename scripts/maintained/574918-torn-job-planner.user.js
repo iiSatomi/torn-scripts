@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Job Planner
 // @namespace    iSatomi
-// @version      3.12.1
+// @version      3.12.2
 // @description  Job rank calculator, switch planner, and interview answer helper for Torn City
 // @author       iSatomi [3580191]
 // @license      GPL-3.0
@@ -792,17 +792,23 @@
                     .map(sk=>{
                         const gap=sk==='man'?gaps.man:sk==='int'?gaps.int:gaps.end;
                         if (!gap) return null;
-                        return {sk,gap,label:statLabel[sk],boostsNeeded:Math.ceil(gap/100)};
+                        return {gap,label:statLabel[sk]};
                     }).filter(Boolean);
 
-                if (boostsNow>0 && needBoost.length>0) {
-                    const target=needBoost.sort((a,b)=>b.boostsNeeded-a.boostsNeeded)[0];
-                    cards.push(actionCard('soon','📈 Spend JP Boosts',
-                        `${boostsNow} boost${boostsNow!==1?'s':''} ready · put into ${target.label}`,
-                        needBoost.map(x=>`${x.label}: ${fmt(x.gap)} gap · ${x.boostsNeeded} boost${x.boostsNeeded!==1?'s':''} needed`).join('<br>'),
-                        '→ Education → Job Specials'));
+                const accrualDays = (gap, daily) => gap <= 0 ? 0 : daily > 0 ? Math.ceil(gap/daily) : Infinity;
+                const noBoostDay = Math.max(accrualDays(jpLeft, cur.jpPerDay),
+                    ...Object.keys(gaps).map(stat => accrualDays(gaps[stat], cur.gain[stat])));
+                // Don't tell players to spend points if daily gains already get
+                // them to the next promotion at or before the modeled date.
+                const boostAccelerates = promotionDay !== null && promotionDay < noBoostDay;
+
+                if (boostAccelerates && boostsNow>0 && needBoost.length>0) {
+                    cards.push(actionCard('soon','📈 Education Boosts Available',
+                        `Up to ${boostsNow} boost${boostsNow!==1?'s':''} available after reserving promotion points`,
+                        needBoost.map(x=>`${x.label}: ${fmt(x.gap)} current gap to the next rank`).join('<br>'),
+                        'The estimated timeline uses boosts to reach this promotion sooner.'));
                     secondaryDone=true;
-                } else if (boostsNow>0) {
+                } else if (boostsNow>0 && needBoost.length===0) {
                     const nextNextRank=ranks[Math.min(ri+2,total-1)];
                     let bestStat=null,bestScore=-1;
                     for (const b of boostable) {
@@ -820,12 +826,12 @@
                             '→ Education → Job Specials'));
                         secondaryDone=true;
                     }
-                } else if (needBoost.length>0) {
+                } else if (boostAccelerates && needBoost.length>0) {
                     const daysToFirstBoost=Math.ceil(Math.max(0,(cur.jpNeeded??0)+10-jp)/cur.jpPerDay);
-                    cards.push(actionCard('info','📈 JP Boosts Needed',
-                        `Spend on ${needBoost.map(x=>x.label).join(' & ')} before promoting`,
-                        needBoost.map(x=>`${x.label}: ${fmt(x.gap)} gap · ${x.boostsNeeded} boost${x.boostsNeeded!==1?'s':''} needed`).join('<br>'),
-                        `First boost available in ~${daysToFirstBoost}d`));
+                    cards.push(actionCard('info','📈 Education Boosts May Help',
+                        `The model uses boosts to reach this promotion sooner`,
+                        needBoost.map(x=>`${x.label}: ${fmt(x.gap)} current gap to the next rank`).join('<br>'),
+                        `First boost available in ~${daysToFirstBoost}d after reserving promotion points`));
                     secondaryDone=true;
                 }
             }
