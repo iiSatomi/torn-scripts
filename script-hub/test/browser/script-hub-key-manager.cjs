@@ -27,8 +27,8 @@ const root=path.resolve(__dirname,'../../..'),read=file=>fs.readFileSync(path.jo
    await page.waitForFunction(()=>document.querySelector('[data-provider=torn] .tsh-key-status')?.textContent==='Key configured');
    const add=provider.locator('.tsh-named-key').last();await add.locator('.tsh-key-label').fill('Faction operations');await add.locator('.tsh-key-input').fill(await page.evaluate(()=>synthetic[1]));await add.locator('.tsh-save-named').click();
    await page.waitForFunction(()=>document.querySelectorAll('[data-provider=torn] .tsh-named-key').length===2);
-   const permission=provider.locator('.tsh-key-permission').filter({hasText:'War Payout Calculator'}).locator('input');await permission.check();
-   const assignment=provider.getByRole('combobox',{name:'torn key for War Payout Calculator'});await page.waitForFunction(()=>!document.querySelector('[aria-label="torn key for War Payout Calculator"]').disabled);
+   const permission=provider.locator('.tsh-key-permission').filter({hasText:'War Report'}).locator('input');await permission.check();
+   const assignment=provider.getByRole('combobox',{name:'torn key for War Report'});await page.waitForFunction(()=>!document.querySelector('[aria-label="torn key for War Report"]').disabled);
    const namedId=await assignment.locator('option').last().getAttribute('value');await assignment.selectOption(namedId);
    await page.waitForTimeout(450);
    await permission.uncheck();await page.waitForTimeout(300);await permission.check();await page.waitForTimeout(400);
@@ -55,6 +55,7 @@ const root=path.resolve(__dirname,'../../..'),read=file=>fs.readFileSync(path.jo
    assert.equal(await page.locator('#tsh-dialog').evaluate(el=>el.scrollWidth<=el.clientWidth+2),true,'no mobile horizontal overflow');
    const savedRecords=await page.evaluate(()=>[...records]);await page.reload();await page.evaluate(fixture,{pda,initialRecords:savedRecords});await page.addScriptTag({content:read('Torn_War_Payout_Calculator.user.js')});await page.evaluate(()=>menuOpen());
    await page.waitForFunction(()=>document.getElementById('twpc-key-state')?.textContent.includes('Managed by Hub'));
+   await page.click('#twpc-tab-calculator');
    assert.equal(await page.locator('#twpc-key').isDisabled(),true,'remembered enrollment disables personal key controls');
    await page.click('#twpc-list-wars');await page.waitForTimeout(80);assert.equal(await page.evaluate(()=>calls.length),0,'reload without Hub cannot reactivate stored personal key');
    assert.deepEqual(errors,[]);await page.close();
