@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Job Planner
 // @namespace    iSatomi
-// @version      3.12.3
+// @version      3.12.4
 // @description  Job rank calculator, switch planner, and interview answer helper for Torn City
 // @author       iSatomi [3580191]
 // @license      GPL-3.0
@@ -360,6 +360,8 @@
     <div class="jt-field"><label>Endurance</label><input type="number" id="jt-end" min="0"></div>
   </div>
 </div>
+<div class="jt-field" id="jt-goal-field" hidden><label for="jt-goal">Education goal</label><select id="jt-goal"></select></div>
+<div class="jt-field"><label for="jt-one-promo"><input type="checkbox" id="jt-one-promo"> Limit to one promotion per career per day</label></div>
 <div class="jt-btn-row">
   <button class="jt-btn jt-btn-fill" id="jt-autofill">⟳ Auto-fill</button>
   <button class="jt-btn jt-btn-calc" id="jt-calc">Calculate →</button>
@@ -374,9 +376,10 @@
   <div class="jt-planner-body">
     <div class="jt-field"><label>Target Job</label><select id="jt-plan-job">${opts("education")}</select></div>
     <div class="jt-field"><label for="jt-plan-rank">Starting rank in target job</label><select id="jt-plan-rank" aria-describedby="jt-plan-assumptions"></select></div>
+    <div class="jt-field"><label for="jt-plan-goal">Goal rank in target job</label><select id="jt-plan-goal"></select></div>
     <div class="jt-field"><label for="jt-plan-jp">Target job points</label><input type="number" id="jt-plan-jp" min="0" step="1" value="5" inputmode="numeric" aria-describedby="jt-plan-assumptions"></div>
     <div id="jt-plan-assumptions" class="jt-step-detail">New to this job? Leave first rank and 5 points. If returning, enter your saved rank and points for this job. Education points do not transfer.</div>
-    <div class="jt-step-detail">Estimated dates compare an immediate switch with up to 1,095 days in Education and up to 3,650 days in the target job. The model reserves points for the next Education promotion and allocates surplus boosts to stat gaps. Other spending plans may be faster.</div>
+    <div class="jt-step-detail">Compares switching now or later, including using Education boosts just before leaving. The plan assumes one daily work payout, and uses your promotion timing setting above.</div>
     <button class="jt-btn jt-btn-calc" id="jt-plan-calc" style="margin-top:8px">Calculate Plan →</button>
     <div id="jt-plan-results"></div>
   </div>
@@ -409,7 +412,8 @@
         results:    q("#jt-results"),  planner:    q("#jt-planner"),
         planHdr:    q("#jt-planner-header"), planJob: q("#jt-plan-job"),
         planRank:   q("#jt-plan-rank"), planJP: q("#jt-plan-jp"), planCalc:  q("#jt-plan-calc"),
-        planOut:    q("#jt-plan-results"),
+        planOut:    q("#jt-plan-results"), planGoal: q("#jt-plan-goal"),
+        goal: q("#jt-goal"), goalField: q("#jt-goal-field"), onePromo: q("#jt-one-promo"),
     };
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -452,6 +456,28 @@
             el.rank.appendChild(o);
         });
         el.rank.value = String(idx ?? 0);
+        updateEducationGoal(jobKey);
+    }
+
+    function populateGoalRanks(select, jobKey, from) {
+        const ranks = JOBS[jobKey].ranks;
+        const old = select.dataset.job === jobKey ? iV(select) : null;
+        select.dataset.job = jobKey;
+        select.textContent = "";
+        ranks.forEach((rank, i) => {
+            if (i < from) return;
+            const option = document.createElement("option");
+            option.value = String(i);
+            option.textContent = rank.name + (i === ranks.length - 1 ? " (top rank)" : "");
+            select.appendChild(option);
+        });
+        select.value = String(old !== null && old >= from && old < ranks.length ? old : ranks.length - 1);
+    }
+
+    function updateEducationGoal(jobKey) {
+        el.goalField.hidden = jobKey !== "education";
+        if (jobKey === "education") populateGoalRanks(el.goal, jobKey, iV(el.rank) ?? 0);
+        else delete el.goal.dataset.job;
     }
 
     function populatePlanRanks(jobKey) {
@@ -462,6 +488,7 @@
             el.planRank.appendChild(o);
         });
         el.planRank.value = "0";
+        populateGoalRanks(el.planGoal, jobKey, 0);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -508,20 +535,32 @@
     el.job.addEventListener("change", () => {
         jt_save("selectedJob", el.job.value);
         populateRanks(el.job.value, 0); jt_save("currentRank","0");
-        updatePlanner(); hideSummary();
+        updatePlanner(); hideSummary(); clearRoutes();
     });
-    el.rank.addEventListener("change", () => jt_save("currentRank", el.rank.value));
-    el.jp.addEventListener("input",  () => jt_save("currentJP",  el.jp.value));
-    el.man.addEventListener("input", () => jt_save("manStat",    el.man.value));
-    el.int.addEventListener("input", () => jt_save("intStat",    el.int.value));
-    el.end.addEventListener("input", () => jt_save("endStat",    el.end.value));
-    const clearPlan = () => { el.planOut.textContent = ""; };
+    let planGeneration = 0;
+    const clearPlan = () => { planGeneration++; el.planOut.textContent = ""; };
+    const clearCurrentRoute = () => { el.results.textContent = ""; };
+    const clearRoutes = () => { clearPlan(); clearCurrentRoute(); };
+    el.rank.addEventListener("change", () => {
+        jt_save("currentRank", el.rank.value);
+        updateEducationGoal(el.job.value);
+        clearRoutes();
+    });
+    el.goal.addEventListener("change", clearCurrentRoute);
+    el.onePromo.addEventListener("change", clearRoutes);
+    for (const [field, key] of [[el.jp,"currentJP"], [el.man,"manStat"], [el.int,"intStat"], [el.end,"endStat"]]) {
+        field.addEventListener("input", () => { jt_save(key, field.value); clearRoutes(); });
+    }
     el.planJob.addEventListener("change", () => {
         populatePlanRanks(el.planJob.value);
         el.planJP.value = "5";
         clearPlan();
     });
-    el.planRank.addEventListener("change", clearPlan);
+    el.planRank.addEventListener("change", () => {
+        populateGoalRanks(el.planGoal, el.planJob.value, iV(el.planRank) ?? 0);
+        clearPlan();
+    });
+    el.planGoal.addEventListener("change", clearPlan);
     el.planJP.addEventListener("input", clearPlan);
     bindTap(el.planHdr, () => el.planner.classList.toggle("open"));
     bindTap(el.fillBtn, autofill);
@@ -562,6 +601,7 @@
     // AUTO-FILL
     // ─────────────────────────────────────────────────────────────────────────
     function autofill() {
+        clearRoutes();
         const num = raw => {
             if (!raw || !/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(raw)) return null;
             const n = Number(raw.replace(/,/g, ""));
@@ -625,6 +665,192 @@
     // ─────────────────────────────────────────────────────────────────────────
     // Spend available Education points against the current bottleneck while
     // protecting the points needed for the next promotion.
+    // Find an earliest route in the entered city-job model. One paid work
+    // tick per day; promotions are immediate when qualified; at most one switch.
+    function* searchJobRoute(jobs, opts) {
+        const keys = ['man', 'int', 'end'];
+        const edu = jobs.education.ranks;
+        const targetJob = opts.targetJob;
+        const stay = targetJob === 'education';
+        const dest = jobs[targetJob].ranks;
+        const goal = opts.goalRank ?? dest.length - 1;
+        const horizon = opts.maxDays ?? 3650;
+        const workLimit = opts.maxWork ?? 6000000;
+        const paced = opts.onePromotionPerPayout === true;
+        const destLimits=keys.map(k=>Math.max(...dest.slice(0,goal+1).map(r=>r.req[k])));
+        const limits = keys.map(k => Math.max(
+            ...edu.slice(0, stay ? goal+1 : edu.length).map(r => r.req[k]),
+            ...dest.slice(0, goal+1).map(r => r.req[k])));
+        const unlock = keys.map(k => jobs.education.benefits.find(b => b.statKey === k)?.unlockedAtRank ?? Infinity);
+        const vec = a => Object.fromEntries(keys.map((k,i) => [k, a[i]]));
+        const sum = a => a[0]+a[1]+a[2];
+        const tick = (a, r, d=1) => [Math.min(limits[0],a[0]+r.gain.man*d),
+            Math.min(limits[1],a[1]+r.gain.int*d),Math.min(limits[2],a[2]+r.gain.end*d)];
+        const costs = (a, r) => a.map((v,i) => Math.max(0,Math.ceil((r.req[keys[i]]-v)/100)));
+        const add = (a, b) => a.map((v,i) => Math.min(limits[i], v+b[i]*100));
+        const meets = (a, r) => a.every((v,i) => v>=r.req[keys[i]]);
+        const jpPlus = (jp, delta) => Math.min(Number.MAX_SAFE_INTEGER,jp+delta);
+        const needDays = (gap, gain) => gap <= 0 ? 0 : gain > 0 ? Math.ceil(gap/gain) : Infinity;
+        const state0 = {ri:opts.educationRank,jp:opts.educationJP,a:keys.map((k,i)=>Math.min(opts.stats[k],limits[i])),spent:0,prev:null};
+        const destRank = stay ? opts.educationRank : opts.targetRank;
+        let best = null, work = 0, exhausted = false;
+        const spendWork = () => {
+            if (++work > workLimit) exhausted = true;
+            return !exhausted;
+        };
+
+        // Fixed switch stats: earlier destination promotion cannot hurt;
+        // assert the property used by this greedy subproblem against the data.
+        if (!stay && dest.slice(destRank+1,goal+1).some((r,i) => {
+            const prior = dest[destRank+i];
+            return r.jpPerDay < prior.jpPerDay || keys.some(k => r.gain[k] < prior.gain[k]);
+        })) throw new Error('Non-monotonic destination ranks need a different route model');
+
+        function target(a, dayCap, track) {
+            if (!meets(a,dest[destRank])) return null;
+            let jp = opts.targetJP, d = 0;
+            const steps = track ? [] : null;
+            for (let r=destRank;r<goal;r++) {
+                const cur=dest[r], next=dest[r+1];
+                const elapsed=Math.max(paced&&r!==destRank?1:0,
+                    needDays(cur.jpNeeded-jp,cur.jpPerDay),
+                    needDays(next.req.man-a[0],cur.gain.man),
+                    needDays(next.req.int-a[1],cur.gain.int),
+                    needDays(next.req.end-a[2],cur.gain.end));
+                d+=elapsed;
+                if (d>dayCap || !Number.isFinite(d)) return null;
+                a=tick(a,cur,elapsed);
+                jp=jpPlus(jp,elapsed*cur.jpPerDay)-cur.jpNeeded;
+                if (track) steps.push({d,rank:r+1});
+            }
+            return {d,steps};
+        }
+
+        const minTargetDays=stay?0:(target(destLimits,horizon,false)?.d??Infinity);
+        function better(day, spent, switchDay) {
+            return !best || day<best.day || (day===best.day &&
+                (spent<best.spent || (spent===best.spent && switchDay<best.switchDay)));
+        }
+        function lineage(prev) {
+            const out=[];
+            for (;prev;prev=prev.back) out.push(prev.action);
+            return out.reverse();
+        }
+        function considerSwitch(s, day) {
+            const budget=Math.floor(s.jp/10);
+            const high=keys.map((k,i) => s.ri>=unlock[i]
+                ? Math.min(budget, Math.max(0,Math.ceil((destLimits[i]-s.a[i])/100))) : 0);
+            const low=costs(s.a,dest[destRank]);
+            if (sum(low)>budget || low.some((v,i)=>v>high[i])) return;
+            const boxes=[[low,high]];
+            while (boxes.length && spendWork()) {
+                const [lo, rawHi]=boxes.pop(), base=sum(lo);
+                const hi=rawHi.map((v,i)=>Math.min(v,budget-(base-lo[i])));
+                if (base>budget || hi.some((v,i)=>v<lo[i])) continue;
+                const cap=Math.min(horizon,best?.day??horizon)-day;
+                if (cap<0) continue;
+                const spent=s.spent+base*10;
+                const optimistic=target(add(s.a,hi),cap,false);
+                if (!optimistic || !better(day+optimistic.d,spent,day)) continue;
+                const feasible=target(add(s.a,lo),cap,false);
+                if (feasible && better(day+feasible.d,spent,day)) {
+                    const details=target(add(s.a,lo),feasible.d,true);
+                    const actions=lineage(s.prev);
+                    actions.push({day,type:'switch',job:targetJob,rank:destRank,boosts:vec(lo)});
+                    for (const x of details.steps) actions.push({day:day+x.d,type:'promote',job:targetJob,rank:x.rank,boosts:vec([0,0,0])});
+                    best={day:day+feasible.d,spent,switchDay:day,actions};
+                }
+                if (!better(day+optimistic.d,spent,day)) continue;
+                let axis=0;
+                for(let i=1;i<3;i++) if(hi[i]-lo[i]>hi[axis]-lo[axis]) axis=i;
+                if (hi[axis]===lo[axis]) continue;
+                const m=Math.floor((hi[axis]+lo[axis])/2);
+                const lower=hi.slice(), upper=lo.slice();
+                lower[axis]=m; upper[axis]=m+1;
+                boxes.push([upper,hi],[lo,lower]);
+            }
+        }
+
+        // At the same date and Education rank, no worse stats, points, and
+        // spending history can mimic every action from a dominated state.
+        const dominates=(a,b)=>{
+            if (a.jp<b.jp || a.spent>b.spent) return false;
+            let cost=0;
+            for (let i=0;i<3;i++) {
+                if (a.a[i]>=b.a[i]) continue;
+                if (a.ri<unlock[i]) return false;
+                cost+=Math.ceil((b.a[i]-a.a[i])/100)*10;
+            }
+            return a.jp-b.jp>=cost && b.spent-a.spent>=cost;
+        };
+        function keep(list,s) {
+            for (const x of list) {
+                if (!spendWork()) return;
+                if (dominates(x,s)) return;
+            }
+            for (let i=list.length-1;i>=0;i--) {
+                if (!spendWork()) return;
+                if(dominates(s,list[i])) list.splice(i,1);
+            }
+            list.push(s);
+        }
+        let layer=Array.from(edu,()=>[]);
+        layer[state0.ri].push(state0);
+        for (let day=0;day+minTargetDays<=Math.min(horizon,best?.day??horizon) && !exhausted;day++) {
+            const next=Array.from(edu,()=>[]);
+            const advance=(s)=> {
+                if (day+minTargetDays>=Math.min(horizon,best?.day??horizon)) return;
+                const r=edu[s.ri];
+                keep(next[s.ri], {...s,jp:jpPlus(s.jp,r.jpPerDay),a:tick(s.a,r)});
+            };
+            // A boost that isn't needed for a promotion or exit can be
+            // postponed until that action: unlocked bonuses never disappear
+            // while staying in Education; extra stat points have no passive
+            // effect. Therefore only the minimal per-stat boost can matter
+            // when promoting, and exit allocations are handled separately.
+            for (let ri=state0.ri;ri<edu.length&&!exhausted;ri++) {
+                for (const s of layer[ri]) {
+                    if (!spendWork()) break;
+                    if (best && (day>best.day || (day===best.day && s.spent>best.spent))) continue;
+                    if (stay && s.ri>=goal) {
+                        if (better(day,s.spent,0)) best={day,spent:s.spent,switchDay:null,actions:lineage(s.prev)};
+                        continue;
+                    }
+                    if (!stay) considerSwitch(s,day);
+                    if (exhausted) break;
+                    advance(s);
+                    const r=edu[ri], nr=edu[ri+1];
+                    if (!nr || s.jp<r.jpNeeded || (stay && ri>=goal) ||
+                        (paced && best && day===best.day && stay && ri+1<goal)) continue;
+                    const boosts=costs(s.a,nr), used=sum(boosts)*10;
+                    if (s.jp-r.jpNeeded<used || boosts.some((v,i)=>v>0 && ri<unlock[i])) continue;
+                    const promoted={ri:ri+1,jp:s.jp-r.jpNeeded-used,a:add(s.a,boosts),spent:s.spent+used,
+                        prev:{back:s.prev,action:{day,type:'promote',job:'education',rank:ri+1,boosts:vec(boosts)}}};
+                    if (stay && promoted.ri===goal) {
+                        if (better(day,promoted.spent,0)) best={day,spent:promoted.spent,switchDay:null,actions:lineage(promoted.prev)};
+                    } else if (!paced) {
+                        keep(layer[ri+1],promoted);
+                    } else {
+                        if (!stay) considerSwitch(promoted,day);
+                        advance(promoted);
+                    }
+                }
+            }
+            if (best?.day<=day || exhausted) break;
+            layer=next;
+            yield {day,work};
+        }
+        return {day:null,spent:null,switchDay:null,actions:[],...best,exact:!!best&&!exhausted,
+            reason:exhausted?'work-limit':best?null:'horizon',work};
+    }
+
+    function optimizeJobRoute(jobs, opts) {
+        const search=searchJobRoute(jobs, opts);
+        let step;
+        do { step=search.next(); } while (!step.done);
+        return step.value;
+    }
+
     function eduBoost(state, rank, needed) {
         const r = JOBS.education.ranks[rank];
         const allowed = JOBS.education.benefits.filter(b=>rank>=b.unlockedAtRank).map(b=>b.statKey);
@@ -658,19 +884,20 @@
         return ri;
     }
 
-    function simulate(jobKey, startRi, startJP, startMan, startInt, startEnd) {
+    function simulate(jobKey, startRi, startJP, startMan, startInt, startEnd, onePromotionPerPayout = true) {
         const ranks = JOBS[jobKey].ranks;
         const state = {man:startMan,int:startInt,end:startEnd,jp:startJP};
         let ri = startRi;
         const results = [{rankIdx:ri,rankName:ranks[ri].name,dayReached:0}];
         for (let day=0; ri < ranks.length-1 && day<=3650; day++) {
             if (day > 0) earnDay(state, ranks[ri]);
-            if (jobKey === "education") eduBoost(state, ri, ranks[ri+1].req);
-            const next = takePromotion(ranks, state, ri);
-            if (next !== ri) {
+            do {
+                if (jobKey === "education") eduBoost(state, ri, ranks[ri+1].req);
+                const next = takePromotion(ranks, state, ri);
+                if (next === ri) break;
                 ri = next;
                 results.push({rankIdx:ri,rankName:ranks[ri].name,dayReached:day});
-            }
+            } while (!onePromotionPerPayout && ri < ranks.length - 1);
         }
         return results;
     }
@@ -695,7 +922,21 @@
             el.results.textContent = "Enter nonnegative whole numbers for job points and all working stats.";
             return;
         }
-        const sim=simulate(jobKey,ri,jp,man,int_,end);
+        const onePromotionPerPayout = el.onePromo.checked;
+        if (jobKey === 'education') {
+            const goal = iV(el.goal);
+            if (goal === null || !Object.hasOwn(ranks, goal) || goal < ri) {
+                el.results.textContent = 'Choose an Education goal at or above your current rank.';
+                return;
+            }
+            el.results.innerHTML = routeResult(optimizeJobRoute(JOBS, {
+                educationRank:ri, educationJP:jp, stats:{man,int:int_,end},
+                targetJob:jobKey, targetRank:ri, targetJP:jp, goalRank:goal, onePromotionPerPayout,
+            }), jobKey, goal, noBoostRouteDay(ranks, ri, jp, {man,int:int_,end}, goal, onePromotionPerPayout), onePromotionPerPayout);
+            refreshSummaryText(jobKey, ri, jp, man, int_, end);
+            return;
+        }
+        const sim=simulate(jobKey,ri,jp,man,int_,end,onePromotionPerPayout);
         let html="";
 
         if (ri<total-1) {
@@ -714,7 +955,7 @@
 
         if (sim.length>1) {
             html+=sec("Estimated timeline");
-            html+=`<div class="jt-step-detail">The projection uses one work tick and at most one promotion per day. ${jobKey==='education'?'It reserves points for each promotion and allocates surplus boosts toward stat gaps; other spending plans may differ.':''}</div>`;
+            html+=`<div class="jt-step-detail">The projection uses one work payout per day. ${promotionTiming(onePromotionPerPayout)}</div>`;
             sim.forEach((r,i)=>{
                 if(!i)return;
                 html+=row(`→ ${r.rankName}`,r.dayReached===0?"✓ Now":`Day ${r.dayReached} (${dateIn(r.dayReached)})`,r.rankIdx===total-1?"g":"");
@@ -853,173 +1094,139 @@
     // ─────────────────────────────────────────────────────────────────────────
     // CALCULATE PLAN — Switch Job Planner
     //
-    // Plain-English explanation of what this does:
-    //   You are in Education (great passive stat gains). You want to end up at
-    //   the top rank of some OTHER job. Two options:
-    //     A) Switch to that job right now.
-    //     B) Stay in Education a while longer (banking fast stat gains + JP
-    //        boosts toward the target job's requirements), THEN switch.
-    //   This finds the switch day that gets you to the target's top rank on the
-    //   earliest calendar date, and lays it out as numbered steps.
-    // ─────────────────────────────────────────────────────────────────────────
+    // Once in a non-Education job (or when choosing never to buy boosts),
+    // promote as soon as possible: all rank gains and point payouts are nondecreasing.
+    function noBoostRouteDay(ranks, first, points, stats, goal, onePromotionPerPayout) {
+        let day = 0;
+        const state = {...stats};
+        const keys = ['man','int','end'];
+        const ticksNeeded = (have, need, gain) => have >= need ? 0 : gain > 0 ? Math.ceil((need-have)/gain) : Infinity;
+        for (let rank = first; rank < goal; rank++) {
+            const cur = ranks[rank], req = ranks[rank + 1].req;
+            const wait = Math.max(onePromotionPerPayout && rank !== first ? 1 : 0,
+                ticksNeeded(points, cur.jpNeeded, cur.jpPerDay),
+                ...keys.map(key => ticksNeeded(state[key], req[key], cur.gain[key])));
+            if (!Number.isFinite(wait)) return null;
+            day += wait;
+            points = Math.min(Number.MAX_SAFE_INTEGER, points + wait * cur.jpPerDay) - cur.jpNeeded;
+            keys.forEach(key => { state[key] = Math.min(Number.MAX_SAFE_INTEGER, state[key] + wait * cur.gain[key]); });
+        }
+        return day;
+    }
+
+    const promotionTiming = limited => limited ? 'At most one promotion per career per day.'
+        : 'This assumes you can promote again on the same day if you already have the stats and points.';
+
+    function routeResult(result, targetKey, goal, baselineDay, onePromotionPerPayout) {
+        const target = JOBS[targetKey];
+        const goalName = target.ranks[goal].name;
+        const isSwitch = targetKey !== 'education';
+        const scope = 'Day 0 is now; each later day adds one work payout. ' + promotionTiming(onePromotionPerPayout) + ' Assumes no missed payouts or outside stat gains' +
+            (isSwitch ? ', and at most one switch out of Education, with no return.' : ', while staying in Education.') + ' Make the listed changes yourself in Torn.';
+        let html = sec(result.exact ? 'Fastest route under these assumptions' : 'Route estimate; fastest not verified') +
+            `<div class="jt-step-detail">${scope}</div>`;
+
+        if (!result.exact) {
+            const why = result.reason === 'work-limit'
+                ? 'The search reached its device-work limit.'
+                : 'The search reached its forecast limit.';
+            const available = result.day === null
+                ? 'No route was found within that limit.'
+                : 'This is a route the model found, not a guarantee that none is faster.';
+            html += actionCard('info', '', 'Search stopped early', why + ' ' + available);
+        }
+        if (result.day === null) return html;
+        if (!result.actions.length) return html + actionCard('good', '', 'Already at ' + goalName, goal === target.ranks.length - 1 ? target.topRankPerk : '');
+
+        const dayLabel = day => day === 0 ? 'Now' : 'Day ' + day;
+        const units = (n, singular) => n + ' ' + singular + (n === 1 ? '' : 's');
+        const first = result.actions[0];
+        const firstStep = first.day === 0 ? 'Start now with the first step below.'
+            : 'Wait for ' + units(first.day, 'work payout') + '. Save your job points until the first step below.';
+        const expense = result.spent ? fmt(result.spent) + ' Education points on boosts; promotion points are separate.'
+            : 'No Education points spent on stat boosts.';
+        const baselineName = isSwitch ? 'Switch now without boosts' : 'Stay without using boosts';
+        const baseline = baselineDay === null
+            ? (isSwitch ? 'You do not yet qualify for an immediate switch at the selected starting rank.' : '')
+            : baselineName + ': ' + dayLabel(baselineDay) + (baselineDay > result.day
+                ? ' (' + units(baselineDay - result.day, 'day') + ' later)' : '') + '.';
+        html += actionCard('good', dayLabel(result.day), goalName, firstStep + '<br>' + expense +
+            (baseline ? '<br>' + baseline : ''));
+        html += sec('Step by step');
+        let previousDay = first.day;
+        result.actions.forEach(({day,type,job,rank,boosts}, index) => {
+            const career = JOBS[job];
+            const wait = day - previousDay;
+            const detail = [];
+            if (wait > 0) detail.push('Wait for ' + units(wait, 'more work payout') + ' before this step.');
+            const boostTips = [['man','MAN'], ['int','INT'], ['end','END']]
+                .filter(([key]) => (boosts?.[key] ?? 0) > 0)
+                .map(([key,label]) => units(boosts[key], label + ' boost') + ' (+' + fmt(boosts[key] * 100) + ' ' + label + ')');
+            if (boostTips.length) detail.push('First, in Education, use ' + boostTips.join(', ') + '.');
+            if (type === 'promote') detail.push('Keep ' + fmt(career.ranks[rank - 1].jpNeeded) + ' ' + career.label + ' points for this promotion.');
+            else detail.push('Apply at your selected starting rank. Education points do not transfer.');
+            const title = type === 'switch'
+                ? 'Switch to ' + career.label + ' as ' + career.ranks[rank].name
+                : 'Promote to ' + career.ranks[rank].name;
+            html += stepEl(index + 1, dayLabel(day) + ': ' + title, detail.join(' '));
+            previousDay = day;
+        });
+        if (goal === target.ranks.length - 1) html += actionCard('info', '', 'Top-rank perk', target.topRankPerk);
+        return html;
+    }
+
     function calculatePlan() {
         if (el.job.value !== 'education') return;
-        const targetJobKey = el.planJob?.value;
-        if (!targetJobKey || !JOBS[targetJobKey]) return;
-
-        const jp0  = iV(el.jp),  man0 = iV(el.man);
-        const int0 = iV(el.int), end0 = iV(el.end);
-        const eduRi0 = iV(el.rank);
-        const eduRanks = JOBS.education.ranks;
-        if ([jp0,man0,int0,end0,eduRi0].some(n => n === null) || !Object.hasOwn(eduRanks,eduRi0)) {
-            el.planOut.textContent = "Select a current rank and enter nonnegative whole numbers for job points and all working stats.";
-            return;
-        }
-        const tJob    = JOBS[targetJobKey];
-        const tRanks  = tJob.ranks;
-        const tTotal  = tRanks.length;
-        const topReq  = tRanks[tTotal - 1].req;
-        const topRankName = tRanks[tTotal-1].name;
-        const targetRank = iV(el.planRank);
-        const targetJP = iV(el.planJP);
-        if (targetRank === null || !Object.hasOwn(tRanks, targetRank) || targetJP === null) {
-            el.planOut.textContent = "Choose a starting rank and enter a nonnegative whole number of target job points.";
+        const generation = ++planGeneration;
+        const targetJob = el.planJob.value;
+        if (!Object.hasOwn(JOBS, targetJob) || targetJob === 'education') {
+            el.planOut.textContent = 'Choose a target job outside Education.';
             return;
         }
 
-        const simulateTarget = (man, int_, end) => simulate(targetJobKey, targetRank, targetJP, man, int_, end);
-        function daysToTop(man, int_, end) {
-            if (!met(tRanks[targetRank].req, man, int_, end)) return null;
-            const sim = simulateTarget(man, int_, end);
-            const top = sim.find(r => r.rankIdx === tTotal - 1);
-            return top ? top.dayReached : null;
-        }
-
-        const daysNow  = daysToTop(man0, int0, end0);
-        const totalNow = daysNow;
-
-        const education = {man:man0,int:int0,end:end0,jp:jp0};
-        let eduRi = eduRi0;
-        let best = { totalDays: totalNow ?? 99999, switchDay: 0,
-                     man: man0, int: int0, end: end0, jp: jp0,
-                     eduRankAtSwitch: eduRi0, targetDays: daysNow ?? 99999 };
-
-        // Model decisions available today before projecting any paid workday.
-        // On later days keep prioritizing the destination, while the day-zero
-        // promotion checks the current Education rank's immediate needs.
-        for (let day = 0; day <= 1095; day++) {
-            if (day > 0) earnDay(education, eduRanks[eduRi]);
-            const eduNeed = eduRanks[eduRi+1]?.req;
-            if (day === 0 && eduNeed) eduBoost(education, eduRi, eduNeed);
-            else eduBoost(education, eduRi, topReq);
-            eduRi = takePromotion(eduRanks, education, eduRi);
-
-            const targetDays = daysToTop(education.man, education.int, education.end);
-            if (targetDays === null) continue;
-            const total = day + targetDays;
-            if (total < best.totalDays) {
-                best = { totalDays: total, switchDay: day, ...education,
-                         eduRankAtSwitch: eduRi, targetDays };
-            }
-            if (day >= best.totalDays) break;
-        }
-
-        if (best.totalDays === 99999) {
-            if (el.planOut) el.planOut.textContent = 'No reachable switch plan within the simulation horizon.';
+        const educationRank = iV(el.rank), educationJP = iV(el.jp);
+        const stats = {man:iV(el.man), int:iV(el.int), end:iV(el.end)};
+        if (educationRank === null || educationJP === null || Object.values(stats).some(n => n === null)
+            || !Object.hasOwn(JOBS.education.ranks, educationRank)) {
+            el.planOut.textContent = 'Select a current Education rank and enter nonnegative whole numbers for points and all working stats.';
             return;
         }
-        // ── Build output as a numbered step-by-step plan ──────────────────────
-        let html = '';
-        const saving      = best.switchDay > 0 ? (totalNow === null ? 0 : totalNow - best.totalDays) : 0;
-        const finalSim    = simulateTarget(best.man, best.int, best.end);
-        const topRankDay  = best.switchDay + (finalSim.find(r=>r.rankIdx===tTotal-1)?.dayReached ?? 0);
-        const boostedBeforeSwitch = best.switchDay === 0 && (best.man > man0 || best.int > int0 || best.end > end0);
-
-        // HERO: the single takeaway
-        if (best.switchDay === 0) {
-            html += `<div class="jt-switch-hero now">
-                <div class="jt-switch-hero-label">✓ Best estimated timing</div>
-                <div class="jt-switch-hero-date">Switch to ${tJob.label} today</div>
-                <div class="jt-switch-hero-sub">${boostedBeforeSwitch ? 'Use your available Education stat boosts before leaving, then apply with the improved stats.' : `Your stats are already best spent in ${tJob.label}. Waiting in Education does not improve the date in the plans modeled here.`}</div>
-                <div class="jt-switch-hero-save">🏁 ${topRankName} by ${dateIn(topRankDay)} (~${topRankDay} days)</div>
-            </div>`;
-        } else if (best.switchDay > 0) {
-            html += `<div class="jt-switch-hero">
-                <div class="jt-switch-hero-label">✓ Best estimated timing</div>
-                <div class="jt-switch-hero-date">Switch on ${dateIn(best.switchDay)}</div>
-                <div class="jt-switch-hero-sub">This estimate keeps you in Education for ${best.switchDay} more day${best.switchDay!==1?'s':''}, then carries those stats into ${tJob.label}.${saving>0?` This reaches ${topRankName} about <strong style="color:#8de88d">${saving} day${saving!==1?'s':''} sooner</strong> than switching today.`:''}</div>
-                <div class="jt-switch-hero-save">🏁 ${topRankName} by ${dateIn(topRankDay)} (~${topRankDay} days)</div>
-            </div>`;
+        const targetRank = iV(el.planRank), targetJP = iV(el.planJP), goalRank = iV(el.planGoal);
+        if (targetRank === null || targetJP === null || goalRank === null || goalRank < targetRank
+            || !Object.hasOwn(JOBS[targetJob].ranks, targetRank) || !Object.hasOwn(JOBS[targetJob].ranks, goalRank)) {
+            el.planOut.textContent = 'Choose a starting rank and a goal at or above it, and enter nonnegative whole target job points.';
+            return;
         }
+        const onePromotionPerPayout = el.onePromo.checked;
+        const ranks = JOBS[targetJob].ranks;
+        const qualifiesNow = met(ranks[targetRank].req, stats.man, stats.int, stats.end);
+        const baselineDay = qualifiesNow ? noBoostRouteDay(ranks, targetRank, targetJP, stats, goalRank, onePromotionPerPayout) : null;
+        const work = searchJobRoute(JOBS, {educationRank,educationJP,stats,targetJob,targetRank,targetJP,goalRank,onePromotionPerPayout});
+        el.planOut.textContent = 'Checking switch dates and Education boost combinations…';
 
-        // STEP-BY-STEP
-        html += `<div style="font-size:10px;font-weight:bold;color:#556;letter-spacing:.08em;text-transform:uppercase;margin:12px 0 4px">Your Plan</div>`;
-
-        let stepNum = 1;
-
-        if (best.switchDay > 0) {
-            // Step 1: stay + what to spend JP on
-            const curEduRank = JOBS.education.ranks[Math.min(eduRi0, JOBS.education.ranks.length-1)];
-            const boostable  = JOBS.education.benefits.filter(b=>eduRi0>=b.unlockedAtRank);
-            const slabel     = {man:'MAN',int:'INT',end:'END'};
-
-            let jpDetail = '';
-            if (boostable.length) {
-                // Which stat is the worst bottleneck to the target top rank?
-                let bestStat=null, bestScore=-1, bestGap=0;
-                for (const b of boostable) {
-                    const sk   = b.statKey;
-                    const have = sk==='man'?man0:sk==='int'?int0:end0;
-                    const need = sk==='man'?topReq.man:sk==='int'?topReq.int:topReq.end;
-                    const gain = sk==='man'?curEduRank.gain.man:sk==='int'?curEduRank.gain.int:curEduRank.gain.end;
-                    const gap  = Math.max(0, need - have);
-                    const score = gain>0 ? gap/gain : (gap>0?9999:0);
-                    if (score>bestScore){bestScore=score;bestStat=sk;bestGap=gap;}
+        // Yield to the UI between chunks. Input changes invalidate this run:
+        // a later result never replaces an edited or newly calculated plan.
+        const run = () => {
+            if (generation !== planGeneration) return;
+            try {
+                const started = performance.now();
+                for (let i = 0; i < 12; i++) {
+                    const step = work.next();
+                    if (step.done) {
+                        el.planOut.innerHTML = routeResult(step.value, targetJob, goalRank, baselineDay, onePromotionPerPayout);
+                        return;
+                    }
+                    if (performance.now() - started >= 20) break;
                 }
-                if (bestStat && bestGap > 0) {
-                    const boostsNeeded = Math.ceil(bestGap/100);
-                    jpDetail = `Spend Education job points on <strong style="color:#aac">${slabel[bestStat]}</strong> boosts (10 JP = +100 ${slabel[bestStat]}). You need about ${boostsNeeded} boost${boostsNeeded!==1?'s':''} to close the ${fmt(bestGap)} ${slabel[bestStat]} gap to ${topRankName}.`;
-                } else {
-                    jpDetail = `Your stats already meet ${topRankName}'s requirements — just keep your JP for Education promotions.`;
-                }
-            } else {
-                jpDetail = `No stat-boost specials unlocked yet — save all JP for Education promotions.`;
+                setTimeout(run, 0);
+            } catch (err) {
+                el.planOut.textContent = 'Could not calculate this route. Recheck the rank, points and working stats.';
+                console.error('[Job Planner] switch route failed:', err);
             }
-
-            html += stepEl(stepNum++,
-                `Stay in Education until ${dateIn(best.switchDay)}`,
-                `Continue earning working stats in Education. ${jpDetail}`);
-
-            // Step 2: switch
-            html += stepEl(stepNum++,
-                `On ${dateIn(best.switchDay)}, switch to ${tJob.label}`,
-                `Apply for ${tJob.label}. You'll carry all your Education-built stats with you.`);
-        } else {
-            // Switch now
-            html += stepEl(stepNum++,
-                `Switch to ${tJob.label} now`,
-                boostedBeforeSwitch
-                    ? `First use Education boosts: +${fmt(best.man-man0)} MAN, +${fmt(best.int-int0)} INT, +${fmt(best.end-end0)} END. Then apply for ${tJob.label}.`
-                    : `Apply for ${tJob.label} today — your current stats are ready.`);
-        }
-
-        // Step 3: climb to top
-        const rankList = finalSim.slice(1).map(r => {
-            const absDay = best.switchDay + r.dayReached;
-            const isTop  = r.rankIdx === tTotal - 1;
-            return `${isTop?'🏁 <strong style="color:#6acc6a">':''}${r.rankName}${isTop?'</strong>':''} — ${dateIn(absDay)}`;
-        });
-        html += stepEl(stepNum++,
-            rankList.length ? `Climb to ${topRankName}` : `Already at ${topRankName}`,
-            rankList.length ? rankList.join('<br>') : 'The starting rank you selected is already the top rank.');
-
-        // Step 4: perk
-        html += stepEl(stepNum++,
-            rankList.length ? 'Unlock the perk' : 'Perk already unlocked',
-            tJob.topRankPerk);
-
-        if (el.planOut) el.planOut.innerHTML = html;
+        };
+        setTimeout(run, 16);
     }
+
 
     function tryInit() {
         if(document.querySelector('.jrank')&&document.querySelector('.jmanLabor')){
