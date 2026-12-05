@@ -41,7 +41,7 @@ const html='<html><body style="background:#252c33"><aside id="sidebar"><a href="
   const values=await page.evaluate(()=>[...window.auditValues]);await mount(values);await page.waitForSelector('#twpc-war option[value="500"]',{state:'attached'});await page.selectOption('#twpc-war','500');await finished();assert.equal(await calls(),0,'fresh script can reopen saved completed report without a key');assert.match(await page.$eval('#twpc-war-counts',e=>e.textContent),/2 hits/);
   const set=async(id,value)=>page.$eval('#twpc-'+id,(e,v)=>{e.value=v;e.dispatchEvent(new Event('input',{bubbles:true}));},value);
   await set('profit','10000000');await set('rate-hits','1000000');
-  assert.equal(await page.$eval('#twpc-dialog .tsui-title',e=>e.textContent),'War payout calculator');assert.equal(await page.$eval('#twpc-dialog',e=>e.dataset.tsuiKit),'1');
+  assert.equal(await page.$eval('#twpc-dialog .tsui-title',e=>e.textContent),'War Report');assert.equal(await page.$eval('#twpc-dialog',e=>e.dataset.tsuiKit),'1');
   for(const size of [{width:1920,height:1080},{width:390,height:844},{width:430,height:932},{width:844,height:390}]){
    await page.setViewportSize(size);await new Promise(r=>setTimeout(r,80));
    const rect=await page.$eval('#twpc-dialog',e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};});

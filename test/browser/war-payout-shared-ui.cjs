@@ -81,7 +81,7 @@ async function main(){
   const moved=await page.locator('#twpc-dialog').boundingBox();assert.equal(moved.x,before.x+10);assert.equal(moved.width,before.width+10);
   await page.locator('#twpc-dialog').getByLabel('Lock or unlock position').click();await title.focus();await page.keyboard.press('ArrowRight');assert.equal((await page.locator('#twpc-dialog').boundingBox()).x,moved.x);
   await page.locator('#twpc-dialog').getByLabel('Maximize or restore window').click();assert.ok((await page.locator('#twpc-dialog').boundingBox()).width>1800);await page.locator('#twpc-dialog').getByLabel('Maximize or restore window').click();
-  await page.locator('#twpc-dialog').getByLabel('Minimize window').click();assert.equal(await page.isVisible('#twpc-dialog'),false);await page.getByLabel('Restore War payout calculator',{exact:true}).click();
+  await page.locator('#twpc-dialog').getByLabel('Minimize window').click();assert.equal(await page.isVisible('#twpc-dialog'),false);await page.getByLabel('Restore War Report',{exact:true}).click();
   await page.click('#twpc-collapse');assert.equal(await page.locator('#twpc-dialog').getAttribute('data-tsui-collapsed'),'true');await page.click('#twpc-collapse');
   await page.click('#twpc-close');assert.equal(await page.isVisible('#twpc-dialog'),false);await open();assert.equal(await page.inputValue('#twpc-profit'),'1000');
   // Observed-shape synthetic native editor; no live Torn request or payment.

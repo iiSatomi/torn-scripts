@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn War Payout Calculator
 // @namespace    isatomi.torn.war-payout-calculator
-// @version      1.8.4
+// @version      1.9.0
 // @updateURL    https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_War_Payout_Calculator.meta.js
 // @downloadURL  https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_War_Payout_Calculator.user.js
 // @description  Standalone Script Hub war payouts, saved reports, cache estimates and secure weighted raffles.
@@ -32,7 +32,7 @@
 (function () {
 'use strict';
 if (window.top !== window.self) return;
-const WAR_PAYOUT_RELEASE_VERSION = "1.8.4";
+const WAR_PAYOUT_RELEASE_VERSION = "1.9.0";
 // Public appearance data only. These functions are bundled into userscripts.
 function normalizeScriptUiTheme(raw) {
   const record=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
@@ -1944,7 +1944,7 @@ const WarPayoutAPI = (() => {
         return [];
       }
     }
-    async function loadWar(war,signal,onProgress) {
+    async function loadWar(war,signal,onProgress,evidence) {
       checkAbort(signal);
       if (!war || !whole(war.warId,true) || !whole(war.factionId,true) || !whole(war.opponentId,true) ||
           war.factionId === war.opponentId || !whole(war.start,true) || !whole(war.end)) fail('A valid selected war is required.');
@@ -1971,6 +1971,7 @@ const WarPayoutAPI = (() => {
         }
         if ((pages > 0 && attacks.length > 0 && fresh === 0) || (older !== null && fresh === 0)) fail('Stalled pagination data.');
         try {aggregator.add(attacks);} catch {fail('Invalid attack response data.');}
+        if (evidence) evidence.push(...attacks);
         pages++;
         if (typeof onProgress === 'function') {
           try {onProgress({pages});} catch {fail('Loading progress failed.');}
@@ -1984,13 +1985,53 @@ const WarPayoutAPI = (() => {
         params=nextParams;
       }
       if (seenIds.size === 0) fail('No attack logs are available for this war. Use expected counts for a planning estimate.');
-      const caches=live ? [] : await rewardCaches(scope,signal);
+      const caches=live || evidence ? [] : await rewardCaches(scope,signal);
       checkAbort(signal);
       return {scope,...aggregator.snapshot(),pages,scanned:seenIds.size,live,coverageStatus:'unverified',
         coverage:live ? 'Available attack-log draft — completeness unverified; provisional counts so far' :
           'Available attack-log draft — completeness unverified',caches};
     }
-    return {listWars,loadWar};
+    async function loadWarEvidence(war,signal,onProgress) {
+      checkAbort(signal);
+      // Never fetch a saved war with an unrelated faction key.
+      const basic=await fetch('/faction/basic',{},signal);
+      if (!whole(war?.factionId,true) || basic.basic?.id !== war.factionId) fail('Use a key from the selected war\u2019s faction.');
+      const attacks=[];
+      const draft=await loadWar(war,signal,onProgress,attacks);
+      const {scope,live}=draft, chains=[], reports=[], issues=[];
+      const wiggle=5;
+      if (!live) {
+        try {
+          const boundary=await fetch('/faction/attacks',{
+            from:Math.max(scope.start-1,scope.end-wiggle),to:scope.end+wiggle,sort:'DESC',limit:100
+          },signal);
+          if (!Array.isArray(boundary.attacks) || boundary.attacks.length>100) throw new Error();
+          attacks.push(...boundary.attacks.filter(x=>whole(x?.id,true)&&whole(x.ended)&&x.ended>scope.end&&x.ended<=scope.end+wiggle));
+          if (boundary.attacks.length===100 || boundary._metadata?.links?.prev) issues.push('The post-war boundary sample may be incomplete.');
+        } catch (error) { checkAbort(signal); issues.push('Post-war boundary data was unavailable.'); }
+      }
+      // Date filters are bounded. Coverage is never reported as complete from this request.
+      try {
+        const limit=100, data=await fetch('/faction/'+scope.factionId+'/chains',{
+          from:Math.max(0,scope.start-86400),to:Math.min(Math.floor(Date.now()/1000),scope.end+604800),sort:'DESC',limit
+        },signal);
+        if (!Array.isArray(data.chains) || data.chains.length>limit) throw new Error();
+        if (data.chains.length===limit || data._metadata?.links?.prev) issues.push('The chain-list sample may be incomplete.');
+        chains.push(...data.chains.filter(c=>whole(c?.id,true)&&whole(c.start,true)&&whole(c.end,true)&&c.end>=c.start&&c.start<=scope.end&&c.end>=scope.start));
+        const ids=[...new Set(chains.map(c=>c.id))];
+        if (ids.length>8) issues.push('Milestone evidence is limited to eight overlapping chain reports.');
+        for (const chainId of ids.slice(0,8)) {
+          try {
+            const detail=await fetch('/faction/'+chainId+'/chainreport',{},signal);
+            if (detail.chainreport?.id!==chainId || detail.chainreport?.faction_id!==scope.factionId) throw new Error();
+            reports.push(detail.chainreport);
+          } catch (error) { checkAbort(signal); issues.push('Chain #'+chainId+' milestone details were unavailable.'); }
+        }
+      } catch (error) { checkAbort(signal); issues.push('Completed chain history was unavailable.'); }
+      if (live) issues.push('Live war sample; active chains may not appear in completed history.');
+      return {scope,attacks,chains,reports,issues,scanned:draft.scanned,pages:draft.pages,live,boundarySeconds:wiggle};
+    }
+    return {listWars,loadWar,loadWarEvidence};
   }
   return {createClient,requestError};
 })();
@@ -3311,7 +3352,7 @@ function mountWarPayoutShell({staging,themeClient,onClose,onSelect,onVisibilityC
   const doc=staging.ownerDocument,win=doc.defaultView,$=id=>staging.querySelector('#twpc-'+id);
   const make=(tag,text)=>{const element=doc.createElement(tag);if(text!==undefined)element.textContent=text;return element;};
   const details=(title,...children)=>{const element=make('details');element.append(make('summary',title),...children.filter(Boolean));return element;};
-  const calculator=$('calculator-panel'),credits=$('credit-panel'),raffle=$('raffle-panel'),settings=make('div');
+  const calculator=$('calculator-panel'),credits=$('credit-panel'),raffle=$('raffle-panel'),report=$('review-panel'),settings=make('div');
   settings.id='twpc-settings-panel';settings.className='twpc-settings';
   const rates=$('rate-hits').closest('section'),connection=$('connection');
   settings.append(connection,rates.querySelector('details'),$('remember-rates'));
@@ -3333,16 +3374,16 @@ function mountWarPayoutShell({staging,themeClient,onClose,onSelect,onVisibilityC
     movable.forEach(({node,home})=>{if(stock)stockTotals.append(node);else home.after(node);});
     if(stock)stockActions.append(review);
   }
-  const ui=createTornScriptUI({doc,win,id:'war-payout-calculator',title:'War payout calculator',surface:'floating',applyTheme:applyScriptUiTheme,
+  const ui=createTornScriptUI({doc,win,id:'war-payout-calculator',title:'War Report',surface:'floating',applyTheme:applyScriptUiTheme,
     themeClient,ownsThemeClient:false,readLayout,writeLayout,onSelect,onClose,onVisibilityChange,onDestroy(){releaseTheme?.();onDestroy?.();},
-    sections:[{id:'calculator',label:'Calculate',node:calculator,footer:stockFooter},{id:'credits',label:'Pay members',node:credits},{id:'settings',label:'Settings',node:settings,headerAction:'⚙'},{id:'raffle',label:'Raffle',node:raffle}],
+    sections:[{id:'calculator',label:'Payouts',node:calculator,footer:stockFooter},{id:'credits',label:'Pay members',node:credits},{id:'settings',label:'Settings',node:settings,headerAction:'⚙'},{id:'raffle',label:'Raffle',node:raffle},{id:'review',label:'War review',node:report}],
   });
   review.addEventListener('click',()=>ui.select('credits'));
   syncStockLayout(themeClient?.get?.());
   if(themeClient?.subscribe)releaseTheme=themeClient.subscribe(syncStockLayout);
   const root=ui.root;root.id='twpc-dialog';
   const navButtons=Array.from(ui.nav.children);
-  for(const [index,id]of ['twpc-tab-calculator','twpc-tab-credits','twpc-settings-toggle','twpc-tab-raffle'].entries()){
+  for(const [index,id]of ['twpc-tab-calculator','twpc-tab-credits','twpc-settings-toggle','twpc-tab-raffle','twpc-tab-report'].entries()){
     navButtons[index].id=id;
     const page=ui.content.children[index];page.id='twpc-page-'+index;navButtons[index].setAttribute('aria-controls',page.id);
   }
@@ -3357,7 +3398,7 @@ function warPayoutShellCss(){return `
 #twpc-dialog .tsui-title{font-size:15px}#twpc-dialog:not([data-tsui-layout=stock]) .tsui-controls button{padding:5px 7px;font-size:12px}#twpc-dialog .tsui-content{container-type:inline-size}
 #twpc-dialog .twpc-content{padding:0}#twpc-dialog .twpc-content>section,#twpc-dialog #twpc-credit-panel>section{padding:14px;background:var(--tsui-surface);border:1px solid var(--tsui-border);border-radius:var(--tsui-radius);margin-bottom:12px}
 #twpc-dialog h3{font-size:12px;letter-spacing:.7px;text-transform:uppercase;color:var(--tsui-accent);margin:0 0 12px}#twpc-dialog p{color:var(--tsui-muted);font-size:.92em;margin:8px 0;overflow-wrap:anywhere}
-#twpc-dialog label{display:flex;flex-direction:column;gap:6px;font-size:.92em;color:var(--tsui-text);min-width:0}#twpc-dialog input,#twpc-dialog select{width:100%;min-width:0;min-height:38px;font-variant-numeric:tabular-nums}
+#twpc-dialog label{display:flex;flex-direction:column;gap:9px;line-height:1.4;font-size:.92em;color:var(--tsui-text);min-width:0}#twpc-dialog input,#twpc-dialog select{width:100%;min-width:0;min-height:44px;padding:8px 10px;font-variant-numeric:tabular-nums}
 #twpc-dialog input[type=checkbox]{width:20px;min-height:20px;flex:none;accent-color:var(--tsui-accent)}#twpc-dialog .twpc-checkbox{flex-direction:row;align-items:center;gap:8px;margin:12px 0}
 #twpc-dialog .twpc-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}#twpc-dialog .twpc-two{grid-template-columns:repeat(2,minmax(0,1fr))}#twpc-dialog .twpc-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
 #twpc-dialog .twpc-primary{background:var(--tsui-accent);color:var(--tsui-on-accent);border-color:var(--tsui-accent)}#twpc-dialog button:disabled{opacity:.5;cursor:default}
@@ -3854,6 +3895,620 @@ const WarPayoutSheetPng = (() => {
   return {deliver,message,createClipboard,outcome};
 })();
 
+'use strict';
+
+// Report-only evidence. The input chain list must have been requested for
+// scope.factionId; Torn's FactionChain rows do not include a faction id.
+// See https://www.torn.com/swagger/openapi.json (FactionChainReportBonus).
+const WarReportChains = (() => {
+const safeInt = x => Number.isSafeInteger(x);
+const pos = x => safeInt(x) && x > 0;
+const epoch = x => safeInt(x) && x >= 0;
+const recognizedWin = new Set(['Attacked','Mugged','Hospitalized']);
+const overlap = (a, b, c, d) => a <= d && c <= b;
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function normalizeChain(c, factionId, report) {
+  const id = c?.id, start = c?.start, end = c?.end;
+  const wholeHits = report ? c?.details?.chain : c?.chain;
+  const faction = c?.faction_id ?? c?.faction?.id;
+  if (!pos(id) || !epoch(start) || !pos(wholeHits) ||
+      (report ? faction !== factionId : faction !== undefined && faction !== factionId)) return null;
+  if (report && (end === 0 || end === null)) return {id,start,end:null,wholeHits};
+  if (!epoch(end) || end < start) return null;
+  return {id,start,end,wholeHits};
+}
+
+function normalizeAttack(a, factionId) {
+  if (!pos(a?.id) || !pos(a?.chain) || !epoch(a?.ended) ||
+      a?.attacker?.faction?.id !== factionId || !recognizedWin.has(a?.result)) return null;
+  return {
+    id:a.id, ordinal:a.chain, ended:a.ended,
+    started:epoch(a.started) && a.started <= a.ended ? a.started : null,
+    attackerId:pos(a.attacker.id) ? a.attacker.id : null,
+    defenderId:pos(a.defender?.id) ? a.defender.id : null,
+    respect:Number.isFinite(a.respect_gain) && a.respect_gain >= 0 ? a.respect_gain : null,
+    ranked:a.is_ranked_war === true
+  };
+}
+
+function normalizeBonuses(input, max) {
+  const list = new Map(), conflicts = new Set();
+  for (const b of Array.isArray(input) ? input : []) {
+    if (!pos(b?.chain) || b.chain > max || !pos(b.attacker_id) ||
+        !pos(b.defender_id) || !Number.isFinite(b.respect) || b.respect <= 0) continue;
+    const m = {ordinal:b.chain, attackerId:b.attacker_id, defenderId:b.defender_id, respect:b.respect};
+    const old = list.get(m.ordinal);
+    if (old && !equal(old,m)) conflicts.add(m.ordinal);
+    else list.set(m.ordinal,m);
+  }
+  for (const x of conflicts) list.delete(x);
+  return {list,conflicts};
+}
+const matchBonus = (a,b) => !!b && a.attackerId === b.attackerId &&
+   a.defenderId === b.defenderId && a.respect === b.respect;
+
+function buildChainEvidence({scope,chains,reports,attacks,coverage,boundarySeconds=5} = {}) {
+  if (!pos(scope?.factionId) || !epoch(scope?.start) || !epoch(scope?.end) ||
+      scope.end < scope.start) throw new TypeError('Invalid war chain scope.');
+  if (!safeInt(boundarySeconds) || boundarySeconds < 0 || boundarySeconds > 30)
+    throw new TypeError('Invalid chain boundary reviews window.');
+  const {factionId,start,end} = scope, issues = [];
+  const rows = Array.isArray(chains) ? chains : chains?.chains;
+  const source = new Map(), denied = new Set();
+  for (const raw of Array.isArray(rows) ? rows : []) {
+    const c = normalizeChain(raw,factionId,false);
+    if (!c) { issues.push({type:'invalid-chain',chainId:pos(raw?.id)?raw.id:null}); continue; }
+    if (source.has(c.id) && !equal(source.get(c.id),c)) {
+      denied.add(c.id); issues.push({type:'conflicting-chain',chainId:c.id});
+    } else source.set(c.id,c);
+  }
+  for (const id of denied) source.delete(id);
+
+  const fetched = new Map(), rejectedReports = new Set();
+  const input = Array.isArray(reports) ? reports : reports instanceof Map ? reports.values() :
+    reports?.chainreport || reports?.id ? [reports] : Object.values(reports ?? {});
+  for (const item of input) {
+    const raw = item?.chainreport ?? item;
+    const c = normalizeChain(raw,factionId,true);
+    if (!c) { issues.push({type:'invalid-report',chainId:pos(raw?.id)?raw.id:null}); continue; }
+    // Finished rows must come from the selected faction's chain list. An
+    // explicit own-faction open report can supply an active row on its own.
+    const known = source.get(c.id);
+    if ((!known && (c.end !== null || denied.has(c.id))) || (known && !equal(known,c))) {
+      issues.push({type:'report-scope-mismatch',chainId:c.id}); continue;
+    }
+    const bonuses = normalizeBonuses(raw.bonuses,c.wholeHits);
+    const signatures = [...bonuses.list.values(), ...bonuses.conflicts].sort((a,b)=>
+      (a.ordinal ?? a) - (b.ordinal ?? b));
+    const existing = fetched.get(c.id);
+    if (existing && (!equal(existing.chain,c) || !equal(existing.signatures,signatures))) {
+      rejectedReports.add(c.id); issues.push({type:'conflicting-report',chainId:c.id});
+    } else fetched.set(c.id,{chain:c,bonuses,signatures});
+  }
+  for (const id of rejectedReports) fetched.delete(id);
+  for (const [id,x] of fetched) if (!source.has(id)) source.set(id,x.chain);
+
+  const considered = [...source.values()].filter(c => overlap(c.start,c.end??Infinity,start,end))
+    .sort((a,b)=>a.start-b.start || a.id-b.id);
+  const map = new Map(), badAttackIds = new Set();
+  const rawAttacks = Array.isArray(attacks) ? attacks : attacks?.attacks;
+  for (const raw of Array.isArray(rawAttacks) ? rawAttacks : []) {
+    if (!pos(raw?.id)) continue;
+    const a = normalizeAttack(raw,factionId);
+    const old = map.get(raw.id);
+    if (map.has(raw.id) && !equal(old,a)) badAttackIds.add(raw.id);
+    else map.set(raw.id,a);
+  }
+  for (const id of badAttackIds) {
+    map.delete(id); issues.push({type:'conflicting-attack',attackId:id});
+  }
+
+  const byChain = new Map(considered.map(c=>[c.id,new Map()]));
+  const unresolved = new Map(considered.map(c=>[c.id,0]));
+  // Include neighboring scoped chains in the uniqueness check, not just
+  // displayed chains: a new chain can begin at the prior chain's end.
+  const all = [...source.values()];
+  for (const a of map.values()) {
+    if (!a) continue;
+    const candidates = all.filter(c => {
+      if (a.ordinal > c.wholeHits || a.ended < c.start) return false;
+      if (c.end === null || a.ended <= c.end) return true;
+      const bonus = fetched.get(c.id)?.bonuses.list.get(a.ordinal);
+      return a.ended-c.end <= boundarySeconds && matchBonus(a,bonus);
+    });
+    if (candidates.length !== 1) {
+      for (const c of candidates) if (unresolved.has(c.id)) unresolved.set(c.id,unresolved.get(c.id)+1);
+      continue;
+    }
+    const c = candidates[0], ordinals = byChain.get(c.id);
+    if (!ordinals) continue;
+    const matching = ordinals.get(a.ordinal) ?? [];
+    matching.push(a); ordinals.set(a.ordinal,matching);
+  }
+
+  const attackLinks = [], output = [];
+  for (const c of considered) {
+    const details = fetched.get(c.id)?.bonuses;
+    const ordinals = byChain.get(c.id);
+    const milestones = [];
+    let count = 0, ambiguity = unresolved.get(c.id);
+    const windowStart = Math.max(start,c.start);
+    const windowEnd = Math.min(end,c.end??end);
+    const covered = coverage?.status === 'complete' && epoch(coverage.from) && epoch(coverage.to) &&
+       coverage.from <= windowStart && coverage.to >= windowEnd;
+    const resolvedOrdinals = new Map();
+    for (const [ordinal, group] of ordinals) {
+      const bonus = details?.list.get(ordinal);
+      const exact = group.filter(x=>matchBonus(x,bonus));
+      // Milestone report metadata can disambiguate repeated ordinal only
+      // when exactly one row matches both identities and respect.
+      const a = bonus ? (exact.length===1?exact[0]:null) : group.length===1?group[0]:null;
+      if (!a) { ambiguity++; continue; }
+      if (group.length > 1) ambiguity++;
+      const warWindow = a.ended < start ? 'before-war' : a.ended > end ?
+        (a.ended-end <= boundarySeconds && (a.started===null || a.started<=end) ? 'boundary-review' : 'after-war') :
+        (a.started===null || a.started<start) ? 'boundary-review' : 'in-war';
+      if (warWindow === 'in-war') count++;
+      const link = {attackId:a.id,chainId:c.id,chain:ordinal,started:a.started,ended:a.ended,warWindow,
+        boundary:a.ended>(c.end??Infinity),ranked:a.ranked};
+      attackLinks.push(link);
+      resolvedOrdinals.set(ordinal,link);
+    }
+    if (details) {
+      for (const [ordinal, b] of details.list) {
+        const link = resolvedOrdinals.get(ordinal);
+        milestones.push({...b,attackId:link?.attackId??null,ended:link?.ended??null,
+          warWindow:link?.warWindow??'unknown',status:link ? (link.boundary || link.warWindow==='boundary-review' ?
+            'matched-boundary' : 'matched') : ordinals.has(ordinal) ? 'ambiguous' : 'report-only'});
+      }
+      for (const ordinal of details.conflicts) milestones.push({ordinal,attackerId:null,
+        defenderId:null,respect:null,attackId:null,ended:null,warWindow:'unknown',status:'ambiguous'});
+    }
+    // Do not equate a complete page walk with proven chain attribution.
+    // A fully in-war closed chain is exact only when all its unique positions
+    // were observed (then the official size reconciles). For an overlapping
+    // boundary never claim there cannot be missing events.
+    const entireVerified = covered && c.start >= start && c.end !== null && c.end <= end &&
+       count===c.wholeHits && ambiguity===0 && badAttackIds.size===0;
+    const evidenceAvailable = Array.isArray(rawAttacks);
+    output.push({...c, observedInWarHits:count,
+      inWarHits:evidenceAvailable && (count>0||entireVerified) ? count : null,
+      inWarHitsStatus:entireVerified?'complete':count>0?'partial':'unavailable',
+      startsBeforeWar:c.start<start, endsAfterWar:c.end!==null && c.end>end,
+      status:c.end===null?'ongoing':'ended',
+      reportStatus:fetched.has(c.id)?'available':'unavailable',
+      milestones:milestones.sort((a,b)=>a.ordinal-b.ordinal),unresolved:ambiguity});
+  }
+  return {chains:output,attackLinks:attackLinks.sort((a,b)=>a.ended-b.ended||a.attackId-b.attackId),issues};
+}
+
+return Object.freeze({buildChainEvidence});
+})();
+
+'use strict';
+
+// Pure report-only classification. Do not share counters with payout or raffle.
+const WarReportAudit = (() => {
+  const success = new Set(['Attacked', 'Mugged', 'Hospitalized']);
+  const knownNonWin = new Set(['Lost', 'Assist', 'Stalemate', 'Escape', 'Timeout', 'None', 'Interrupted']);
+  const uint = n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  const id = n => uint(n) && n > 0 ? n : null;
+  const time = n => uint(n) ? n : null;
+  const obj = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+  const side = p => id(p?.faction?.id);
+  const identified = p => id(p?.id);
+  const name = p => typeof p?.name === 'string' && p.name.trim() ? p.name.trim().slice(0,80) : null;
+
+  function classifyWarHits(attacks, options) {
+    if (!Array.isArray(attacks) || !obj(options)) throw new Error('Attack array and war scope required.');
+    const {start,end,factionId,opponentId,chainGoal=null,stopAt=null,boundarySeconds=3,chains=[]} = options;
+    if (time(start)===null || time(end)===null || end<start || !id(factionId) || !id(opponentId) || factionId===opponentId ||
+        !uint(boundarySeconds) || boundarySeconds>60 || !Array.isArray(chains) ||
+        (chainGoal!==null && !id(chainGoal)) || (stopAt!==null && (time(stopAt)===null || stopAt<start || stopAt>end))) {
+      throw new Error('Invalid hit-audit scope.');
+    }
+    const chainIds = new Map();
+    for (const c of chains) {
+      if (!obj(c) || !id(c.id) || time(c.start)===null || time(c.end)===null || c.end<c.start ||
+          (c.goal!=null && !id(c.goal)) || ((c.factionId??c.faction_id)!=null && (c.factionId??c.faction_id)!==factionId)) continue;
+      if (chainIds.has(c.id)) { chainIds.set(c.id,null); continue; }
+      chainIds.set(c.id,c);
+    }
+    const validChains = [...chainIds.values()].filter(Boolean);
+    const rows = [], deduped = new Map(), conflicts = new Set();
+    let invalid = 0, duplicates = 0;
+    const token = a => JSON.stringify([
+      a?.started,a?.ended,identified(a?.attacker),side(a?.attacker),identified(a?.defender),side(a?.defender),
+      a?.defender?.factionless===true,a?.result,a?.chain,a?.is_ranked_war,a?.respect_gain
+    ]);
+    for (const a of attacks) {
+      const ai = id(a?.id);
+      if (!ai) { invalid++; continue; }
+      if (deduped.has(ai)) {
+        duplicates++;
+        if (token(deduped.get(ai))!==token(a)) conflicts.add(ai);
+      } else deduped.set(ai,a);
+    }
+    function matchChain(row, a) {
+      if (!row.ordinal) return;
+      const within = c => row.ended>=c.start && row.ended<=c.end;
+      const candidates=validChains.filter(c=>within(c) && (!id(c.length??c.chain) || row.ordinal<=(c.length??c.chain)));
+      const confirms=(c,b,attack) => {
+        const t=time(attack?.ended), from=time(attack?.started);
+        return t!==null && t>=c.start && from!==null && from<=t && from<=c.end &&
+          (t<=c.end || t-c.end<=boundarySeconds) && side(attack.attacker)===factionId &&
+          success.has(attack.result) && id(b?.attacker_id)!==null && id(b?.defender_id)!==null &&
+          identified(attack.attacker)===b.attacker_id && identified(attack.defender)===b.defender_id &&
+          id(b?.chain)===attack.chain && typeof b.respect==='number' && Number.isFinite(b.respect) &&
+          typeof attack.respect_gain==='number' && Number.isFinite(attack.respect_gain) &&
+          Math.abs(b.respect-attack.respect_gain)<1e-6;
+      };
+      const evidence=[];
+      let conflicting=false;
+      for (const c of validChains) {
+        if (row.ended<c.start || (row.ended>c.end && row.ended-c.end>boundarySeconds) || !Array.isArray(c.bonuses)) continue;
+        const matches=c.bonuses.filter(b=>confirms(c,b,a));
+        if (matches.length>1) { conflicting=true;continue; }
+        if (matches.length===1) {
+          let seen=0;
+          for (const [attackId,attack] of deduped) if (!conflicts.has(attackId) && confirms(c,matches[0],attack) && ++seen>1) break;
+          if(seen===1) evidence.push(c);
+          else conflicting=true;
+        }
+      }
+      if (conflicting || evidence.length>1) { row.chainStatus='ambiguous';return; }
+      const chain=evidence[0]??(candidates.length===1?candidates[0]:null);
+      if(!chain) { if(candidates.length>1)row.chainStatus='ambiguous';return; }
+      row.chainStatus=within(chain)?'matched':'boundary-confirmed';
+      row.chainId=chain.id;row.goal=chain.goal??chainGoal;
+    }
+
+    const counts = {war:0,outside:0,opponentUnranked:0,review:0,postWar:0,nonWin:0,pastGoal:0,
+      goalReached:0,afterStop:0,chainSupport:0,unattributedOutside:0,invalid,duplicates};
+    for (const [ai,a] of deduped) {
+      const started=time(a.started),ended=time(a.ended),af=side(a.attacker),df=side(a.defender);
+      const ordinal = id(a.chain); // both 0 and null: no chain; malformed values never make flags.
+      const isRanked = typeof a.is_ranked_war==='boolean' ? a.is_ranked_war : null;
+      if (!conflicts.has(ai) && (af!==factionId && (af!==null || df===factionId || (df===null && isRanked!==true)))) continue;
+      if (!conflicts.has(ai) && ended!==null && (ended < Math.max(0,start-boundarySeconds) || (ended>end && ended-end>boundarySeconds))) continue;
+      const row = {id:ai,started,ended,attackerId:identified(a.attacker),attackerName:name(a.attacker),
+        attackerFactionId:af,defenderId:identified(a.defender),defenderName:name(a.defender),defenderFactionId:df,
+        result:typeof a.result==='string' ? a.result : null,ordinal,isRanked,
+        classification:'review',reason:null,chainId:null,chainStatus:ordinal?'unmatched':a.chain===null||a.chain===0?'none':'unknown',goal:null,
+        pastGoal:false,goalReached:false,afterStop:false,chainSupport:false,stopStatus:null};
+      rows.push(row);
+      const review = reason => { row.reason=reason;counts.review++; };
+      if (conflicts.has(ai)) { row.attackerId=null;row.attackerName=null;review('duplicate-conflict');continue; }
+      if (af===null) { row.attackerId=null;row.attackerName=null;review('outgoing-faction-unverified');continue; }
+      if (started===null || ended===null || ended<started) { review('timing-unverified');continue; }
+      if (started>end && ended>end) {
+        if (isRanked===true) { review('ranked-post-war-conflict');continue; }
+        row.classification='post-war';row.reason='started-after-war';counts.postWar++;continue;
+      }
+      if (started<start || ended>end) {
+        review(isRanked===true && df===opponentId ? 'ranked-war-boundary' : 'war-boundary');continue;
+      }
+      if (!success.has(row.result)) {
+        if (!knownNonWin.has(row.result)) { review('outcome-unverified');continue; }
+        row.classification='non-win';counts.nonWin++;continue;
+      }
+      if (df===opponentId) {
+        if (isRanked===true) { row.classification='war';counts.war++; }
+        else if (isRanked===false) {
+          row.classification='opponent-unranked';row.reason=ended===end?'same-second-unranked':'ranked-credit-absent';counts.opponentUnranked++;
+        } else { review('ranked-credit-unverified');continue; }
+      } else if ((df!==null && df!==factionId && isRanked!==true) ||
+                 (df===null && a.defender?.factionless===true && identified(a.defender) && isRanked!==true)) {
+        row.classification='outside';counts.outside++;
+        if (!row.attackerId) counts.unattributedOutside++;
+      } else { review('defending-faction-unverified-or-conflict');continue; }
+
+      // Same-second nonranked hits should not be accused of violating
+      // the stop or cap based only on a report's rounded boundary.
+      if (row.reason==='same-second-unranked') continue;
+      if (stopAt!==null) {
+        row.stopStatus=started>stopAt?'after':ended<stopAt?'before':started===stopAt||ended===stopAt?'cutoff':'in-flight';
+        if (row.stopStatus==='after') { row.afterStop=true;counts.afterStop++; }
+      }
+      if (!ordinal) continue;
+      matchChain(row,a);
+      if (!row.chainId) continue;
+      if (row.classification==='outside') { row.chainSupport=true;counts.chainSupport++; }
+      if (row.goal!==null && ordinal===row.goal) { row.goalReached=true;counts.goalReached++; }
+      if (row.goal!==null && ordinal>row.goal) { row.pastGoal=true;counts.pastGoal++; }
+    }
+    rows.sort((a,b)=>(a.ended??Infinity)-(b.ended??Infinity)||a.id-b.id);
+    return {rows,counts};
+  }
+  return {classifyWarHits};
+})();
+
+// Read-only War Report presentation. Never calls Torn, changes payouts, or stores rules.
+function createWarReportUI({mount,onRulesChange=()=>{},onLoad=()=>{},initialRules={}}){
+  if(!mount?.ownerDocument)throw new TypeError('War Report mount is required.');
+  const doc=mount.ownerDocument;
+  const make=(tag,text,cls)=>{const el=doc.createElement(tag);if(text!==null&&text!==undefined)el.textContent=String(text);if(cls)el.className=cls;return el;};
+  const label=(text,control)=>{const el=make('label',text);el.append(control);return el;};
+  const button=(text,handler,cls)=>{const el=make('button',text,cls);el.type='button';el.addEventListener('click',handler);return el;};
+  const badge=(text,warning=false)=>make('span',text,warning?'twrv-badge twrv-warn':'twrv-badge');
+  const fmt=new Intl.NumberFormat('en-US');
+  const number=n=>Number.isSafeInteger(n)&&n>=0?fmt.format(n):'—';
+  const seconds=v=>Number.isSafeInteger(v)&&v>=0&&v<8640000000000?v:null;
+  const iso=v=>seconds(v)===null?null:new Date(v*1000).toISOString();
+  const tct=v=>iso(v)?.slice(0,19).replace('T',' ')+' TCT';
+  const timeText=v=>iso(v)?tct(v):'Time unavailable';
+  const cleanString=v=>typeof v==='string'&&v.trim()?v.trim().slice(0,160):null;
+  const normalizedRules=r=>({
+    chainGoal:Number.isSafeInteger(r?.chainGoal)&&r.chainGoal>0?r.chainGoal:null,
+    stopAt:seconds(r?.stopAt),
+  });
+  let disposed=false, scopeKey=null, rules=normalizedRules(initialRules), model={};
+  let filter='all', member='', shown=30, selected='summary';
+  const FILTERS=[['all','All'],['outside','Outside'],['pastGoal','Past goal'],['afterStop','After stop'],['review','Needs review']];
+  const root=make('div',null,'twrv');
+  const style=make('style',warReportReviewCss());
+  const heading=make('div',null,'twrv-heading');
+  const eyebrow=make('span','RANKED WAR / READ-ONLY REVIEW','twrv-eyebrow');
+  const title=make('h2','War Report');title.tabIndex=-1;
+  const description=make('p','Review chain milestones and hit evidence without changing payouts.');
+  heading.append(eyebrow,title,description);
+  const nav=make('div',null,'twrv-switch');nav.setAttribute('aria-label','War Report pages');nav.setAttribute('role','group');
+  const tabs=new Map();
+  const panel=make('div',null,'twrv-view');panel.tabIndex=-1;
+  const topStatus=make('p','Select or scan a war to load its evidence.','twrv-notice');topStatus.setAttribute('role','status');
+  let loading=false, loadEpoch=0;
+  const loadButton=button('Load report evidence',async ()=>{
+    if(disposed||!scopeKey||loading)return;
+    const epoch=++loadEpoch;
+    loading=true;loadButton.disabled=true;topStatus.textContent='Loading evidence…';
+    try{await onLoad();}
+    catch(_){if(!disposed&&epoch===loadEpoch)topStatus.textContent='Could not load report evidence. Try again.';}
+    finally{if(!disposed&&epoch===loadEpoch){loading=false;loadButton.disabled=!scopeKey||coverageMeta().status==='loading';}}
+  },'twrv-primary');
+  loadButton.disabled=true;
+  const rulesBox=make('details',null,'twrv-card');
+  rulesBox.append(make('summary','Chain goal and stop call'));
+  const form=make('form');
+  const fields=make('div',null,'twrv-fields');
+  const goalInput=make('input');goalInput.type='number';goalInput.min='1';goalInput.step='1';goalInput.inputMode='numeric';goalInput.placeholder='e.g. 1000';
+  const stopInput=make('input');stopInput.type='datetime-local';stopInput.step='1';
+  fields.append(label('Chain goal',goalInput),label('Stop call (TCT)',stopInput));
+  const explanation=make('p','Leave a field blank to leave it unset. Enter the Torn City Time shown in game, not your local time.');
+  const save=make('button','Apply audit rules','twrv-primary');save.type='submit';
+  const ruleStatus=make('p');ruleStatus.setAttribute('role','status');
+  form.append(fields,explanation,save,ruleStatus);rulesBox.append(form);
+  root.append(style,heading,nav,topStatus,loadButton,rulesBox,panel);
+  mount.append(root);
+
+  for(const [key,text] of [['summary','Overview'],['chains','Chains'],['audit','Hit Audit']]){
+    const control=button(text,()=>go(key),null);
+    control.setAttribute('aria-pressed',key==='summary'?'true':'false');
+    nav.append(control);tabs.set(key,control);
+  }
+  function go(key,nextFilter){
+    selected=key;if(nextFilter){filter=nextFilter;member='';shown=30;}
+    tabs.forEach((tab,id)=>tab.setAttribute('aria-pressed',id===key?'true':'false'));
+    drawView();panel.focus({preventScroll:true});
+  }
+  function coverageMeta(){
+    const code=typeof model.coverage==='string'?model.coverage:model.coverage?.status;
+    if(code==='verified'||code==='complete')return {status:'verified',text:'Coverage verified',warning:false};
+    if(code==='partial')return {status:'partial',text:'Partial coverage',warning:true};
+    if(code==='loading')return {status:'loading',text:'Loading evidence',warning:false};
+    return {status:'unavailable',text:'Coverage unavailable',warning:true};
+  }
+  function fillRules(){
+    goalInput.value=rules.chainGoal===null?'':String(rules.chainGoal);
+    stopInput.value=iso(rules.stopAt)?.slice(0,19)||'';
+  }
+  function ruleChanges(e){
+    e.preventDefault();
+    if(disposed||!scopeKey)return;
+    const g=goalInput.value.trim(), s=stopInput.value.trim();
+    const nextGoal=g===''?null:Number(g);
+    const cooked=s.length===16?s+':00':s;
+    const parsed=s===''?null:Date.parse(cooked+'Z')/1000;
+    const nextStop=seconds(parsed);
+    if((g!==''&&(!Number.isSafeInteger(nextGoal)||nextGoal<1))||(s!==''&&(nextStop===null||iso(nextStop).slice(0,19)!==cooked))){
+      ruleStatus.textContent='Enter a positive whole-number chain goal and a valid TCT date and time.';return;
+    }
+    if(nextStop!==null&&((seconds(model.scope?.start)!==null&&nextStop<model.scope.start)
+      ||(seconds(model.scope?.end)!==null&&nextStop>model.scope.end))){
+      ruleStatus.textContent='The stop call must be within the selected war window.';return;
+    }
+    const accepted={chainGoal:nextGoal,stopAt:nextStop};
+    try{
+      // Handler is expected to reclassify existing report rows only, not fetch anything.
+      onRulesChange(accepted);
+      rules=accepted;ruleStatus.textContent='Audit rules applied. Payouts are unchanged.';
+    }catch(_){ruleStatus.textContent='The rules could not be applied.';}
+  }
+  form.addEventListener('submit',ruleChanges);
+  function auditRows(){return Array.isArray(model.rows)?model.rows:[];}
+  function chains(){return Array.isArray(model.chains)?model.chains:[];}
+  const actor=r=>({id:r.attackerId,name:r.attackerName});
+  const target=r=>({id:r.defenderId,name:r.defenderName});
+  const person=(o,fallback)=>cleanString(o?.name)||(Number.isSafeInteger(o?.id)?'Player #'+o.id:fallback);
+  function rowMatches(row,key){
+    if(key==='all')return true;
+    if(key==='outside')return row.classification==='outside';
+    if(key==='review')return row.classification==='review';
+    return row[key]===true;
+  }
+  function count(key){
+    const rows=auditRows();
+    return rows.filter(row=>rowMatches(row,key)).length;
+  }
+  function showCount(n,available){
+    if(!available)return '—';
+    return n===0&&coverageMeta().warning?'—':number(n);
+  }
+  function sectionTitle(name,copy){
+    const block=make('div',null,'twrv-section');
+    block.append(make('h4',name),make('p',copy));return block;
+  }
+  function summary(){
+    panel.append(sectionTitle('War at a glance','Open a count to see the matching records.'));
+    const cards=make('div',null,'twrv-metrics');
+    const specs=[
+      ['Chains',showCount(chains().length,Array.isArray(model.chains)),'Overlapping the war','chains'],
+      ['Outside hits',showCount(count('outside'),Array.isArray(model.rows)),'Confirmed away from opponent','audit','outside'],
+      ['Past chain goal',rules.chainGoal===null?'—':showCount(count('pastGoal'),Array.isArray(model.rows)),rules.chainGoal===null?'Goal not set':'Goal-reaching hit excluded','audit','pastGoal'],
+      ['After stop call',rules.stopAt===null?'—':showCount(count('afterStop'),Array.isArray(model.rows)),rules.stopAt===null?'Stop call not set':'Within the war window','audit','afterStop'],
+    ];
+    for(const [name,value,note,key,filterKey] of specs){
+      const c=button('',()=>go(key,filterKey),'twrv-metric');
+      c.append(make('span',name),make('strong',value),make('small',note));cards.append(c);
+    }
+    panel.append(cards);
+    const countReview=count('review');
+    if(countReview){
+      const review=make('article',null,'twrv-card');
+      review.append(make('h4','Needs a second look'),make('p',number(countReview)+' record'+(countReview===1?'':'s')+' require review before attribution.'),button('Open review queue',()=>go('audit','review')));
+      panel.append(review);
+    }
+  }
+  function chainPage(){
+    panel.append(sectionTitle('Chains','Compare whole-chain length with confirmed hits during the war.'));
+    if(!chains().length){panel.append(make('p',Array.isArray(model.chains)?'No chains are shown in the available data.':'Chain data is unavailable.'));return;}
+    for(const entry of chains()){
+      const card=make('article',null,'twrv-card');
+      const header=make('div',null,'twrv-row');
+      header.append(make('h4','Chain #'+number(entry.id)));
+      if(entry.ongoing===true||entry.status==='ongoing')header.append(badge('Ongoing'));
+      if(seconds(entry.end)!==null&&seconds(model.scope?.end)!==null&&entry.end>model.scope.end)header.append(badge('Continued after war'));
+      card.append(header,make('p',timeText(entry.start)+' · '+(entry.ongoing===true||entry.status==='ongoing'?'Still ongoing':timeText(entry.end))));
+      const total=entry.wholeHits;
+      const during=entry.inWarHits;
+      const inWarLabel=Number.isSafeInteger(during)?number(during)+(entry.inWarHitsStatus==='complete'?' confirmed in war':' observed in war (partial)')
+        :Number.isSafeInteger(entry.observedInWarHits)&&entry.observedInWarHits>0?number(entry.observedInWarHits)+' observed in war (incomplete)':'In-war hits unavailable';
+      card.append(make('p',inWarLabel+' · '+number(total)+' whole chain','twrv-numbers'));
+      if(Number.isSafeInteger(during)&&Number.isSafeInteger(total)&&total>0&&during>=0&&during<=total){
+        const bar=make('progress');bar.max=total;bar.value=during;bar.setAttribute('aria-label','Confirmed in-war hits relative to whole-chain total');card.append(bar);
+      }
+      const milestones=Array.isArray(entry.milestones)?entry.milestones:[];
+      const details=make('details');details.append(make('summary','Milestones and evidence'));
+      if(!milestones.length)details.append(make('p','No milestone evidence is shown for this chain.'));
+      for(const m of milestones){
+        const name=person(actor(auditRows().find(x=>x.attackerId===m.attackerId)||m),'Member unavailable');
+        const suffix=m.status==='matched-boundary'?' · Boundary match (review)':m.status==='matched'?' · Verified match':' · Per-hit match unverified';
+        details.append(make('p','Hit #'+number(m.ordinal)+' · '+name+suffix+(seconds(m.ended)!==null?' · '+timeText(m.ended):'')));
+      }
+      card.append(details);panel.append(card);
+    }
+    panel.append(make('p','An attack that reached the configured goal is not counted as past it.','twrv-notice'));
+  }
+  const classification={
+    war:'War hit',outside:'Outside hit','opponent-unranked':'Opponent / unranked',
+    review:'Needs review','post-war':'Post-war','non-win':'Not a winning hit',
+  };
+  function auditPage(){
+    panel.append(sectionTitle('Hit Audit','A hit can appear in more than one filter. These labels do not change payouts.'));
+    if(!Array.isArray(model.rows)){panel.append(make('p','Attack details are unavailable. Run a report scan to review them.'));return;}
+    const controls=make('div',null,'twrv-switch');
+    controls.setAttribute('aria-label','Hit audit filters');controls.setAttribute('role','group');
+    for(const [key,name] of FILTERS){
+      const b=button(name+' · '+showCount(count(key),true),()=>{
+        filter=key;shown=30;drawView();
+        panel.querySelector('[data-twrv-filter="'+key+'"]')?.focus();
+      });
+      b.dataset.twrvFilter=key;b.setAttribute('aria-pressed',filter===key?'true':'false');controls.append(b);
+    }
+    const roster=new Map();
+    for(const row of auditRows()){
+      const a=actor(row);
+      if(Number.isSafeInteger(a?.id)&&a.id>0)roster.set(String(a.id),person(a,'Unknown member'));
+    }
+    const select=make('select');
+    select.append(make('option','All members'));
+    select.firstChild.value='';
+    [...roster].sort((a,b)=>a[1].localeCompare(b[1])).forEach(([id,name])=>{
+      const option=make('option',name+' [#'+id+']');option.value=id;select.append(option);
+    });
+    if(member&&!roster.has(member))member='';
+    select.value=member;
+    select.addEventListener('change',()=>{member=select.value;shown=30;drawView();panel.querySelector('select')?.focus();});
+    panel.append(controls,label('Member',select));
+    const rows=auditRows().filter(row=>rowMatches(row,filter)&&(!member||String(actor(row)?.id)===member));
+    const status=make('p',rows.length?number(rows.length)+' matching record'+(rows.length===1?'':'s'):'No matching records in the available data.');
+    status.setAttribute('role','status');panel.append(status);
+    for(const row of rows.slice(0,shown)){
+      const card=make('article',null,'twrv-card');
+      const head=make('div',null,'twrv-row');
+      head.append(make('h4',person(actor(row),'Unattributed member')),badge(classification[row.classification]||'Unclassified',row.classification==='review'));
+      const rival=person(target(row),'Target unavailable');
+      card.append(head,make('p',rival+' · '+timeText(row.ended)));
+      const tags=make('div',null,'twrv-tags');
+      if(row.goalReached)tags.append(badge('Goal reached'));
+      if(row.pastGoal)tags.append(badge('Past chain goal',true));
+      if(row.afterStop)tags.append(badge('After stop call',true));
+      if(row.chainSupport)tags.append(badge('Chain support'));
+      if(tags.childElementCount)card.append(tags);
+      const details=make('details');details.append(make('summary','View evidence'));
+      if(Number.isSafeInteger(row.id))details.append(make('p','Attack #'+number(row.id)));
+      details.append(make('p','Started: '+timeText(row.started)+' · Ended: '+timeText(row.ended)));
+      const ordinal=row.ordinal;
+      if(Number.isSafeInteger(ordinal)&&ordinal>0)details.append(make('p','Chain hit #'+number(ordinal)));
+      const reason=cleanString(row.reason);
+      if(reason)details.append(make('p','Reason: '+reason.replace(/-/g,' ')+'.'));
+      if(row.stopStatus==='in-flight'||row.stopStatus==='cutoff')details.append(make('p',row.stopStatus==='in-flight'?'This fight crossed the stop time. It is not automatically a late hit.':'Starts or ends at the stop time. Review before attributing.'));
+      if(row.classification==='review')details.append(make('p','Not counted as a confirmed violation.'));
+      card.append(details);panel.append(card);
+    }
+    if(rows.length>shown)panel.append(button('Show '+Math.min(30,rows.length-shown)+' more',()=>{shown+=30;drawView();panel.focus({preventScroll:true});}));
+  }
+  function drawView(){
+    panel.replaceChildren();
+    if(selected==='audit')auditPage();
+    else if(selected==='chains')chainPage();
+    else summary();
+  }
+  function render(next={}){
+    if(disposed)return;
+    model=next||{};
+    const modelId=model.scope?.warId??model.scope?.id;
+    const newScope=modelId?String(model.scope?.factionId??'')+':'+String(modelId):null;
+    if(scopeKey!==newScope){
+      scopeKey=newScope;loadEpoch++;loading=false;member='';filter='all';shown=30;
+      rules=normalizedRules(model.rules);fillRules();ruleStatus.textContent='';
+    }else if(model.rules){
+      rules=normalizedRules(model.rules);fillRules();
+    }
+    goalInput.disabled=stopInput.disabled=save.disabled=!scopeKey;
+    const cov=coverageMeta();
+    loadButton.disabled=!scopeKey||loading||cov.status==='loading';
+    topStatus.classList.toggle('twrv-warn',cov.warning);
+    topStatus.textContent=cov.text+(cleanString(model.coverage?.message)?': '+cleanString(model.coverage.message):'.');
+    if(!scopeKey)topStatus.textContent='Select a war and load its evidence to start.';
+    drawView();
+  }
+  fillRules();render();
+  return {render,destroy(){disposed=true;root.remove();}};
+}
+
+function warReportReviewCss(){return `
+.twrv{font-size:14px;--twrv-text:var(--tsui-text,#f1f7ff);--twrv-muted:var(--tsui-muted,#a9bfd3);--twrv-bg:var(--tsui-background,#080f1b);--twrv-surface:var(--tsui-surface,#101c2a);--twrv-raised:var(--tsui-raised,#142437);--twrv-border:var(--tsui-border,#2b4054);--twrv-accent:var(--tsui-accent,#8bdcff);--twrv-warn:var(--tsui-warning,#ffd590);color:var(--twrv-text);width:100%;min-width:0}
+.twrv>.twrv-heading{border:1px solid var(--twrv-border);border-radius:12px;background:var(--twrv-raised);padding:14px 16px;margin-bottom:10px}
+.twrv .twrv-eyebrow{color:var(--twrv-accent);font-size:11px;font-weight:800;letter-spacing:.12em}.twrv .twrv-heading h2{font-size:27px;line-height:1.1;margin:5px 0 7px;color:var(--twrv-text)}
+.twrv h4{color:var(--twrv-text);font-size:15px;margin:0}.twrv .twrv-section{margin:13px 0 8px}.twrv .twrv-section h4{font-size:18px}.twrv p{font-size:13px;color:var(--twrv-muted);margin:5px 0}
+.twrv button,.twrv input,.twrv select,#twpc-dialog .twrv button,#twpc-dialog .twrv input,#twpc-dialog .twrv select{min-height:44px;max-width:100%;font-size:14px}.twrv button:focus-visible,.twrv summary:focus-visible{outline:2px solid var(--twrv-accent);outline-offset:2px}
+.twrv .twrv-switch,.twrv .twrv-tags,.twrv .twrv-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.twrv .twrv-switch{margin:5px 0 9px}.twrv .twrv-row{justify-content:space-between}.twrv .twrv-switch button[aria-pressed=true]{color:var(--twrv-accent);border-color:var(--twrv-accent);background:var(--twrv-raised)}
+.twrv .twrv-notice,.twrv .twrv-card{border:1px solid var(--twrv-border);border-radius:10px;background:var(--twrv-surface);padding:11px 12px;margin:8px 0;overflow-wrap:anywhere}
+.twrv .twrv-notice{border-inline-start:3px solid var(--twrv-accent)}.twrv .twrv-notice.twrv-warn{border-inline-start-color:var(--twrv-warn)}
+.twrv .twrv-badge{border:1px solid var(--twrv-border);border-radius:999px;padding:2px 8px;background:var(--twrv-raised);color:var(--twrv-accent);font-size:12px;font-weight:650}
+.twrv .twrv-badge.twrv-warn{color:var(--twrv-warn)}
+.twrv label,#twpc-dialog .twrv label{display:flex;flex-direction:column;gap:9px;margin:10px 0;font-size:14px}.twrv label input,.twrv label select{margin-top:0;min-width:0;width:100%}.twrv>.twrv-primary{margin:0 0 8px}
+.twrv .twrv-metrics,.twrv .twrv-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.twrv .twrv-metric{min-width:0;text-align:start;border:1px solid var(--twrv-border);border-radius:9px;background:var(--twrv-surface);padding:9px}
+.twrv .twrv-metric span,.twrv .twrv-metric small{display:block;white-space:normal;overflow-wrap:anywhere;color:var(--twrv-muted);font-size:12px}.twrv .twrv-metric strong{display:block;color:var(--twrv-accent);font-size:22px}
+.twrv .twrv-numbers{font-weight:750;color:var(--twrv-text)}.twrv progress{width:100%;accent-color:var(--twrv-accent)}.twrv .twrv-primary{color:var(--tsui-on-accent,#071421);background:var(--twrv-accent);font-weight:750}
+.twrv .twrv-view:focus{outline:0}
+@media(max-width:600px){.twrv .twrv-fields{grid-template-columns:1fr}.twrv .twrv-fields input,.twrv select,#twpc-dialog .twrv .twrv-fields input,#twpc-dialog .twrv select{font-size:16px}}
+`; }
+
+if(typeof module!=='undefined'&&module.exports)module.exports={createWarReportUI,warReportReviewCss};
+
 function installWarPayoutCalculator() {
   const D = WarPayoutDomain;
   const id = 'war-payout-calculator';
@@ -3865,6 +4520,7 @@ function installWarPayoutCalculator() {
   const labels = {hits:'War hits', losses:'Losses to enemy', assists:'Assists', stalemates:'Stalemates', defends:'Successful defends'};
   let dialog, style, opener, snapshot = null, wars = [], job = null, sharedKey = null, personalKey = '', revision = 0;
   let creditUI=null, raffleUI=null, draftForumClipboard=null, shell=null, selectedTab='calculator',draftHtmlRevision=0,draftPngRevision=0;
+  let reviewUI=null, reportEvidence=null, reportJob=null, reportError='', reportRules={chainGoal:null,stopAt:null};
   let disposed = false, attached = false, pdaActive = true, current = null, estimate = null, generation = 0, draftEdited = false;
   let localKeyRevision = 0;
   let keyPolicyReady=false,hubManaged=false,hubFallback=false;
@@ -3885,7 +4541,7 @@ function installWarPayoutCalculator() {
   function status(text) { if ($('status')) $('status').textContent = text; }
   function releaseExport() { clearTimeout(exportTimer);exportTimer=null;if(exportUrl)URL.revokeObjectURL(exportUrl);exportUrl=null; }
   function cancel(text = 'Loading cancelled. Load again when ready.') {
-    generation++;
+    generation++;cancelReview();
     if (job) { job.abort(); job=null; status(text); }
     busy(false);
   }
@@ -3896,7 +4552,7 @@ function installWarPayoutCalculator() {
     dialog.setAttribute('aria-busy',String(value));
     raffleUI?.refresh();
   }
-  function clearSnapshot() { snapshot=null;current=null;reportSource='';updateCoverage();recalculate(); }
+  function clearSnapshot() { resetReview();snapshot=null;current=null;reportSource='';updateCoverage();recalculate(); }
   function resetCacheRows() {
     if(!$('cache-rows'))return;
     $('cache-rows').replaceChildren();addCache();
@@ -4186,6 +4842,51 @@ function installWarPayoutCalculator() {
     } catch(error) {if(token===generation)status(error.message);}
     finally {if(token===generation){job=null;busy(false);}}
   }
+  function selectedReviewWar() { return wars.find(war=>choice(war)===$('war')?.value); }
+  function cancelReview() {
+    if (reportJob) { reportJob.abort();reportJob=null; }
+  }
+  function resetReview() {
+    cancelReview();reportEvidence=null;reportError='';reportRules={chainGoal:null,stopAt:null};renderReview();
+  }
+  function renderReview() {
+    if (!reviewUI) return;
+    const war=selectedReviewWar(), e=reportEvidence;
+    if (!war || !e || warKey(war)!==warKey(e.scope)) {
+      reviewUI.render({scope:war||null,rules:reportRules,coverage:{
+        status:reportJob?'loading':'unavailable',
+        message:reportJob?'Loading attack and chain evidence…':reportError||(war?'Tap Load evidence to scan this war. Payouts are not recalculated.':'Choose a war on Payouts, then open War review.')
+      }});
+      return;
+    }
+    const boundedRules={...reportRules,stopAt:reportRules.stopAt!=null&&reportRules.stopAt>=e.scope.start&&reportRules.stopAt<=e.scope.end?reportRules.stopAt:null};
+    const chain=WarReportChains.buildChainEvidence({scope:e.scope,chains:e.chains,reports:e.reports,attacks:e.attacks,coverage:{status:'partial'},boundarySeconds:e.boundarySeconds});
+    const byId=new Map(e.reports.map(r=>[r.id,r]));
+    const chainRules=e.chains.map(c=>({...c,bonuses:byId.get(c.id)?.bonuses}));
+    const audit=WarReportAudit.classifyWarHits(e.attacks,{...e.scope,...boundedRules,chains:chainRules,boundarySeconds:e.boundarySeconds});
+    const notes=[...e.issues, ...(chain.issues.length ? ['Some chain evidence could not be reconciled.'] : []),...(boundedRules.stopAt!==reportRules.stopAt?['The stop time is outside this war snapshot; stop tags are not applied.']:[])];
+    reviewUI.render({scope:e.scope,rules:reportRules,chains:chain.chains,rows:audit.rows,counts:audit.counts,coverage:{
+      status:reportJob?'loading':'partial',
+      message:reportJob?'Refreshing report evidence…':(reportError?reportError+' Showing the prior sample. ':'')+e.scanned+' attacks across '+e.pages+(e.pages===1?' page.':' pages.')+' Coverage unverified. '+notes.slice(0,4).join(' ')
+    }});
+  }
+  async function loadReview() {
+    const war=selectedReviewWar();
+    if (!war || !awake() || selectedTab!=='review' || reportJob) return;
+    if (job) { reportError='Wait for the payout scan to finish, then load evidence.';renderReview();return; }
+    if (!key()) { reportError='Configure an authorized Torn faction key in Settings.';renderReview();return; }
+    if (war.start>Math.floor(Date.now()/1000)) { reportError='The selected war has not started.';renderReview();return; }
+    const controller=new AbortController(), currentKey=key(); reportError='';reportJob=controller;renderReview();
+    const active=()=>reportJob===controller&&awake()&&selectedTab==='review'&&key()===currentKey&&warKey(selectedReviewWar()||{})===warKey(war);
+    try {
+      const e=await client.loadWarEvidence(war,controller.signal);
+      if (active()) reportEvidence=e;
+    } catch(error) {
+      if(active()) reportError='Could not load evidence. Check faction API permissions or try again.';
+    } finally {
+      if (reportJob===controller) { reportJob=null;renderReview(); }
+    }
+  }
   function listWars() {
     run(async(signal,token)=>{
       status('Loading faction and recent wars…');const result=await client.listWars(signal);
@@ -4293,7 +4994,7 @@ function installWarPayoutCalculator() {
     style=node('style');style.textContent=warPayoutShellCss();document.head.append(style);
     dialog=node('div');
     const field=(name,label,value=0)=>`<label id="twpc-${name}-field" for="twpc-${name}">${label}<input id="twpc-${name}" type="number" min="0" step="1" inputmode="numeric" value="${value}"></label>`;
-    dialog.innerHTML=`<header><div><h2 id="twpc-title">War payout calculator</h2><small>Enemy-only counts · standalone Hub tool</small></div><button id="twpc-close" aria-label="Close calculator">×</button></header>
+    dialog.innerHTML=`<header><div><h2 id="twpc-title">War Report</h2><small>Enemy-only counts · standalone Hub tool</small></div><button id="twpc-close" aria-label="Close calculator">×</button></header>
     <div class="twpc-content"><section><h3>1 · War</h3><label for="twpc-war">Ranked war<select id="twpc-war"><option value="">Load recent wars</option></select></label><div class="twpc-actions"><button id="twpc-list-wars">Load recent wars</button><button id="twpc-load" class="twpc-primary">Load war data</button><button id="twpc-cancel-load" hidden>Cancel loading</button></div><p id="twpc-coverage"></p>
     <details id="twpc-connection"><summary>API connection</summary><p id="twpc-key-state"></p><label for="twpc-key">Personal Torn API key<input id="twpc-key" type="password" maxlength="16" autocomplete="new-password" spellcheck="false" placeholder="Enter a replacement key"></label><label class="twpc-checkbox"><input id="twpc-remember-key" type="checkbox">Remember this personal fallback</label><div class="twpc-actions"><button id="twpc-use-key">Use personal key</button><button id="twpc-forget-key">Forget personal key</button></div><p id="twpc-storage-note"></p><p>Requires a Torn key with faction attacks access and faction API permission. Approve this calculator separately in Hub API Keys to use a shared key.</p></details></section>
     <section><h3>2 · Profit and faction cut</h3><div class="twpc-grid"><label for="twpc-mode">Calculator mode<select id="twpc-mode" aria-describedby="twpc-mode-help"><option value="actual">Actual profit</option><option value="estimate">Planning estimate</option></select></label><label for="twpc-cut-mode">Faction cut type<select id="twpc-cut-mode"><option value="amount">Dollar amount</option><option value="percent">Percent</option></select></label>${field('cut','Faction cut',0)}</div>
@@ -4315,12 +5016,14 @@ function installWarPayoutCalculator() {
       return {scope:snapshot.scope,live:snapshot.live,mode:'actual',coverage:'unverified',result:current.result};
     }});
     raffleUI=createWarPayoutRaffleUI({doc:document,env,readSnapshot:()=>snapshot,isActive:()=>awake()&&selectedTab==='raffle'&&!job});dialog.append(raffleUI.panel);
+    const reviewMount=node('div');reviewMount.id='twpc-review-panel';dialog.append(reviewMount);
+    reviewUI=createWarReportUI({mount:reviewMount,onLoad:loadReview,onRulesChange:rules=>{reportRules=rules;renderReview();}});
     shell=mountWarPayoutShell({staging:dialog,themeClient:appearanceAdapter?.client,onClose:close,onSelect:sectionChanged,onVisibilityChange:surfaceActivity,
       readLayout:()=>readUiValue('twpc-ui-layout-v1'),writeLayout:value=>writeUiValue('twpc-ui-layout-v1',value),
-      onDestroy(){retirePayoutCsv();draftHtmlRevision++;retireDraftPng();draftForumClipboard?.invalidate();draftForumClipboard=null;cancel();releaseExport();creditUI?.destroy();raffleUI?.destroy();creditUI=null;raffleUI=null;shell=null;dialog=null;style?.remove();style=null;},
+      onDestroy(){retirePayoutCsv();draftHtmlRevision++;retireDraftPng();draftForumClipboard?.invalidate();draftForumClipboard=null;cancel();releaseExport();creditUI?.destroy();raffleUI?.destroy();creditUI=null;raffleUI=null;reviewUI?.destroy();reviewUI=null;reportEvidence=null;shell=null;dialog=null;style?.remove();style=null;},
     });
     dialog=shell.root;
-    const calculatorInput=event=>!event.target.closest?.('#twpc-credit-panel,#twpc-raffle-panel')&&event.target!==$('key')&&event.target!==$('remember-key');
+    const calculatorInput=event=>!event.target.closest?.('#twpc-credit-panel,#twpc-raffle-panel,#twpc-review-panel')&&event.target!==$('key')&&event.target!==$('remember-key');
     dialog.addEventListener('input',event=>{if(!calculatorInput(event))return;draftEdited=true;updateMode();});
     dialog.addEventListener('change',event=>{if(!calculatorInput(event))return;draftEdited=true;if(event.target===$('war')){cancel();resetCacheRows();clearSnapshot();if($('war').value)loadWar();}updateMode();});
     draftForumClipboard=WarPayoutSheetPng.createClipboard({doc:document,button:$('copy-forum-png'),note:message=>{$('forum-copy-status').textContent=message;},readNote:()=>$('forum-copy-status')?.textContent,readSource(){
@@ -4354,6 +5057,7 @@ function installWarPayoutCalculator() {
   function sectionChanged(name){
     retirePayoutCsv();draftHtmlRevision++;retireDraftPng();draftForumClipboard?.invalidate();
     selectedTab=name;if(!shell||!creditUI)return;
+    if(name==='review')renderReview();else cancelReview();
     if(name==='credits'&&awake())creditUI.show();else creditUI.hide();
     if(name==='raffle'&&awake())raffleUI?.show();else raffleUI?.hide();
     if(name!=='settings'&&$('key'))$('key').value='';
@@ -4367,7 +5071,7 @@ function installWarPayoutCalculator() {
     if(disposed||!document.body)return false;
     if(!dialog)build();opener=document.activeElement;
     if(shell.ui.getState().minimized)shell.ui.restore();else{shell.ui.show();shell.ui.collapse(false);}
-    selectTab(['calculator','credits','settings','raffle'].includes(tab)?tab:'calculator');
+    selectTab(['calculator','credits','settings','raffle','review'].includes(tab)?tab:'calculator');
     sectionChanged(selectedTab);showSavedWars();
     shell.ui.nav.querySelector('[aria-current="page"]')?.focus();return true;
   }
@@ -4390,7 +5094,7 @@ function installWarPayoutCalculator() {
   function route() {close();}
   const apiPage={id:'connection',title:'API connection',sections:[{id:'key',title:'Torn connection',fields:[{id:'sharedPresent',type:'checkbox',label:'Approved Hub Torn key available',readOnly:true},{id:'personalPresent',type:'checkbox',label:'Personal fallback configured',readOnly:true},{id:'personalApiKey',type:'secret',label:'Replace personal fallback',minLength:16,maxLength:16}]}]};
   let appearanceAdapter=null;
-  const adapter=registerTornScriptMenu(document,window,{id,name:'War Payout Calculator',version:WAR_PAYOUT_RELEASE_VERSION,icon:'war',category:'Faction',url:'https://www.torn.com/factions.php?step=your&type=1',actions:[{id:'open',label:'Open calculator'},{id:'credits',label:'Payout members'},{id:'raffle',label:'War raffle'},{id:'settings',label:'API connection'}],pages:[{id:'connection',title:'API connection'}],capabilities:['settings','credentials','secret-settings','appearance']},{open:()=>open('calculator'),credits:()=>open('credits'),raffle:()=>open('raffle'),settings:()=>{open('settings');shell?.showSettings();}}, {
+  const adapter=registerTornScriptMenu(document,window,{id,name:'War Report',version:WAR_PAYOUT_RELEASE_VERSION,icon:'war',category:'Faction',url:'https://www.torn.com/factions.php?step=your&type=1',actions:[{id:'open',label:'Open payouts'},{id:'review',label:'War review'},{id:'credits',label:'Payout members'},{id:'raffle',label:'War raffle'},{id:'settings',label:'API connection'}],pages:[{id:'connection',title:'API connection'}],capabilities:['settings','credentials','secret-settings','appearance']},{open:()=>open('calculator'),review:()=>open('review'),credits:()=>open('credits'),raffle:()=>open('raffle'),settings:()=>{open('settings');shell?.showSettings();}}, {
     credentialClient, sharedProviders:['torn'],credentialContext:true,credentialScope:'script',
     onCredentialPolicyReady(ready,isManaged){keyPolicyReady=ready;hubManaged ||= isManaged('torn');connection();},
     onHubManagementChange(provider,managed){if(provider==='torn'&&managed){hubManaged=true;connection();}},
@@ -4409,8 +5113,8 @@ function installWarPayoutCalculator() {
       write:value=>{if(typeof GM_setValue==='function')return GM_setValue(appearanceKey,value);if(typeof GM!=='undefined'&&typeof GM.setValue==='function')return GM.setValue(appearanceKey,value);throw new Error('Appearance storage unavailable');}});
     appearanceAdapter.start().catch(()=>{});
   }
-  if(typeof GM_registerMenuCommand==='function')GM_registerMenuCommand('War payout calculator',open);
-  else if(typeof GM!=='undefined'&&typeof GM.registerMenuCommand==='function')GM.registerMenuCommand('War payout calculator',open);
+  if(typeof GM_registerMenuCommand==='function')GM_registerMenuCommand('War Report',()=>open('review'));
+  else if(typeof GM!=='undefined'&&typeof GM.registerMenuCommand==='function')GM.registerMenuCommand('War Report',()=>open('review'));
   Promise.resolve().then(async()=>{
     let preferences=null;
     try{preferences=typeof GM_getValue==='function'?await GM_getValue(payoutPrefsKey,null):typeof GM!=='undefined'&&GM.getValue?await GM.getValue(payoutPrefsKey,null):null;}catch(_){}
