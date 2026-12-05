@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Job Planner
 // @namespace    iSatomi
-// @version      3.12.2
+// @version      3.12.3
 // @description  Job rank calculator, switch planner, and interview answer helper for Torn City
 // @author       iSatomi [3580191]
 // @license      GPL-3.0
@@ -1270,7 +1270,9 @@
             copy.addEventListener('click', async () => {
                 if (!copy.isConnected) return;
                 try {
-                    if (typeof GM_setClipboard === 'function') await GM_setClipboard(extra.copy, 'text');
+                    // Torn PDA's GM shim discards the clipboard write promise.
+                    const isPda = typeof GM_info !== 'undefined' && /^GMforPDA version\b/.test(GM_info?.scriptHandler || '');
+                    if (!isPda && typeof GM_setClipboard === 'function') await GM_setClipboard(extra.copy, 'text');
                     else if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(extra.copy);
                     else throw new Error('Clipboard is unavailable');
                     if (copy.isConnected) copy.textContent = 'Copied';
