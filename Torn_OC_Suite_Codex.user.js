@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         Torn OC Suite Codex
 // @namespace    torn_oc_suite_rebuild
-// @version      3.37.0-codex57
+// @version      3.37.0-codex87
 // @description  Full Organised Crime management for Torn faction leaders — fill slots by CPR, track loaned items and armory gaps, and see exactly who got paid what.
 // @author       iSatomi (3580191)
 // @license      GPL-3.0
 // @match        https://www.torn.com/factions.php*
+// @match        https://www.torn.com/item.php*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
@@ -16,14 +17,24 @@
 // @connect      tornprobability.com
 // @connect      www.tornstats.com
 // @connect      api.torn.com
-// @downloadURL https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_OC_Suite_Codex.user.js
-// @updateURL https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_OC_Suite_Codex.user.js
 // @grant        GM_deleteValue
 // @grant        GM_info
+// @run-at       document-end
 // ==/UserScript==
 //
 //
 // Changelog (recent):
+// codex87: Show a real native page arrow when the exact loan item is not on
+//          the current page. The player changes pages and confirms manually.
+// codex86: Recognize nested mobile loan markup and require one editable quantity
+//          before any changes. Keep genuinely ambiguous forms untouched.
+// codex85: Recover the manual-fill guide when PDA tab status does not respond.
+//          Keep review next to Torn's form and preserve fields touched by the user.
+// codex84: Correct version metadata and keep mobile loan handoffs in the initiating
+//          tab. Add an on-page category shortcut, exact-row guide and safe explicit
+//          prefill fallback. Loan confirmation remains manual.
+// codex83: Add on-demand personal inventory checks and manual Send drafts;
+//          preserve PDA loan intent after Deposit and fill only the reviewed native Loan form.
 // codex17: Remove duplicate embedded War and Usage Command modules and their settings.
 //          Keep Armory and loan copying within OC and restore standalone tool visibility.
 // codex16-mobile: OC-only navigation, touch-readable record cards, one page scroll,
@@ -1265,10 +1276,128 @@
 // v3.3.0 — Recruits split, abroad flags, spawn reminder, last 5 OCs, heatmap fix.
 (function () {
   'use strict';
+  // Personal inventory fallback (start)
+  const personalInventoryIntentKey = 'ocs_personal_send_draft_v1';
+  const PERSONAL_INV_TYPES = ('Collectible|Clothing|Other|Tool|Melee|Defensive|Material|Car|Primary|Secondary|Book|' +
+    'Special|Supply Pack|Temporary|Enhancer|Artifact|Flower|Booster|Medical|Candy|Jewelry|Alcohol|Plushie|Drug|Energy Drink').split('|');
+  function personalInventoryId(value) {
+    const id = String(value ?? '');
+    return /^[1-9]\d{0,14}$/.test(id) && Number.isSafeInteger(Number(id)) ? id : '';
+  }
+  function personalInventoryCategory(type) {
+    const kind = String((type && typeof type === 'object' ? type.name ?? type.type : type) || '').trim().toLowerCase();
+    if (kind === 'armor' || kind === 'armour') return 'Defensive';
+    return PERSONAL_INV_TYPES.find(cat => cat.toLowerCase() === kind) || '';
+  }
+  function personalInventoryPageActor() {
+    const ids = new Set();
+    let invalid = false;
+    const add = value => {
+      const id = personalInventoryId(value);
+      if (id) ids.add(id);
+      else invalid = true;
+    };
+    for (const a of document.querySelectorAll('a[aria-label^="Name:"][href*="profiles.php?XID="]')) {
+      try {
+        const url = new URL(a.href, location.origin);
+        if (url.origin === location.origin && url.pathname === '/profiles.php') add(url.searchParams.get('XID'));
+      } catch (_) { invalid = true; }
+    }
+    // Torn's documented-for-this-project PDA bootstrap, parsed as data only.
+    for (const script of document.querySelectorAll('script:not([src])')) {
+      const raw = script.textContent || '';
+      if (!/^\s*(?:window\.)?topBannerInitData\s*=/.test(raw)) continue;
+      const literal = raw.length <= 131072 && raw.match(/^\s*(?:window\.)?topBannerInitData\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+      try { if (literal) add(JSON.parse(literal[1])?.user?.data?.userID); else invalid = true; }
+      catch (_) { invalid = true; }
+    }
+    return !invalid && ids.size === 1 ? ids.values().next().value : '';
+  }
+  async function checkPersonalInventory(cat, itemId, apiKey, current) {
+    const unknown = {state:'unknown'};
+    if (!PERSONAL_INV_TYPES.includes(cat) || !personalInventoryId(itemId) || !apiKey || !current()) return unknown;
+    let offset = 0, timestamp = null, uncertainMatch = false, ownedUnique = false;
+    try {
+      for (let page=0; page<4 && current(); page++) {
+        const data = await apiFetch('/user/inventory?cat=' + encodeURIComponent(cat) + '&limit=250&offset=' + offset, apiKey);
+        const inv = data?.inventory;
+        const now = Math.floor(Date.now() / 1000);
+        if (!current() || !Array.isArray(inv?.items) || inv.items.length > 250 || !Number.isSafeInteger(inv.timestamp)
+          || inv.timestamp < now - 16 * 60 || inv.timestamp > now + 60 || (timestamp !== null && inv.timestamp !== timestamp)) return unknown;
+        timestamp = inv.timestamp;
+        for (const item of inv.items) {
+          const id = personalInventoryId(item?.id);
+          if (!id) { uncertainMatch = true; continue; }
+          if (id !== itemId) continue;
+          if (typeof item.faction_owned !== 'boolean' || typeof item.equipped !== 'boolean'
+            || !Number.isSafeInteger(item.amount) || item.amount < 0
+            || (item.uid !== null && !personalInventoryId(item.uid))) { uncertainMatch = true; continue; }
+          if (item.faction_owned || item.equipped || item.amount === 0) continue;
+          if (item.uid === null) return {state:'owned', stack:true, timestamp};
+          ownedUnique = true;
+        }
+        const links = data?._metadata?.links;
+        const total = data?._metadata?.total;
+        if (!links || !Object.hasOwn(links, 'next') || (total !== undefined && (!Number.isSafeInteger(total) || total < offset + inv.items.length))) return unknown;
+        if (links.next === null) {
+          if (total !== undefined && offset + inv.items.length < total) return unknown;
+          if (ownedUnique) return {state:'owned', stack:false, timestamp};
+          return uncertainMatch ? unknown : {state:'missing', timestamp};
+        }
+        if (typeof links.next !== 'string' || links.next.length > 2048) return unknown;
+        const url = new URL(links.next, 'https://api.torn.com');
+        const next = Number(url.searchParams.get('offset'));
+        if (url.origin !== 'https://api.torn.com' || url.pathname !== '/v2/user/inventory'
+          || url.searchParams.get('cat') !== cat || !Number.isSafeInteger(next) || next !== offset + 250) return unknown;
+        offset = next; // Reconstruct the URL; do not send credentials to a returned URL.
+      }
+    } catch (_) { /* Unknown is not evidence of no personal stock. */ }
+    return ownedUnique && current() ? {state:'owned', stack:false, timestamp} : unknown;
+  }
+  function fillPersonalSendDraft(intent) {
+    if (intent.stack !== true || !personalInventoryId(intent.itemId) || !personalInventoryId(intent.uid)) return false;
+    const visible = el => !el.closest('[aria-hidden="true"],[hidden],template') &&
+      el.getClientRects().length > 0 && window.getComputedStyle(el).visibility === 'visible';
+    const rows = [...document.querySelectorAll('ul.items-cont > li[data-item][data-category]')].filter(visible);
+    const candidates = rows.filter(el => el.dataset.item === intent.itemId);
+    if (candidates.length !== 1) return false;
+    const wraps = rows.flatMap(el => [...el.querySelectorAll('.action-wrap.send-act')].filter(visible));
+    if (wraps.length !== 1 || ![...candidates[0].querySelectorAll('.action-wrap.send-act')].includes(wraps[0])) return false;
+    const wrap = wraps[0];
+    if (wrap.querySelector('[data-confirm],.msg-active') || wrap.matches?.('.msg-active')) return false;
+    const forms = [...wrap.querySelectorAll('form')].filter(visible);
+    if (forms.length !== 1 || forms[0].hasAttribute('data-confirm')) return false;
+    const form = forms[0];
+    const editable = el => visible(el) && !el.disabled && !el.readOnly;
+    const recipients = [...form.querySelectorAll('input.ac-search[name="userID"]:not([type="hidden"])')].filter(editable);
+    const quantities = [...form.querySelectorAll('input[name="amount"]:not([type="hidden"])')].filter(editable);
+    if (recipients.length !== 1 || quantities.length !== 1 || recipients[0].value.trim()
+      || (quantities[0].value.trim() && quantities[0].value !== '1')) return false;
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (!setValue) return false;
+    // Local property changes only. Do not send input/change/key events (an autocomplete may make requests), click SEND, or submit.
+    setValue.call(recipients[0], intent.uid);
+    if (!quantities[0].value) setValue.call(quantities[0], '1');
+    return recipients[0].value === intent.uid && quantities[0].value === '1';
+  }
+  // Personal inventory fallback (end)
+  if (location.pathname === '/item.php') { personalInventoryHandoff(); return; }
   // Shared Torn keys stay in this script's private scope; legacy keys remain fallback.
   let hubSharedTornKey = null;
   function hubEffectiveTornKey() { return hubSharedTornKey || GM_getValue(GMK.API_KEY, ''); }
-  function hubStoreSharedTornKey(value) { hubSharedTornKey = typeof value === 'string' && /^[a-zA-Z0-9]{16}$/.test(value) ? value : null; }
+  let ocTornKeyRevision = 0;
+  function trackOcTornKeyChange(update) {
+    const before = hubEffectiveTornKey();
+    update();
+    if (before === hubEffectiveTornKey()) return false;
+    ocTornKeyRevision++;
+    return true;
+  }
+  function hubStoreSharedTornKey(value) {
+    return trackOcTornKeyChange(() => {
+      hubSharedTornKey = typeof value === 'string' && /^[a-zA-Z0-9]{16}$/.test(value) ? value : null;
+    });
+  }
 
 
   // ─── DUPLICATE GUARD ─────────────────────────────────────────────────────────
@@ -1490,6 +1619,21 @@
       return getFallback(key, fallback);
     }
 
+    // A faction key is known only after its combined basic+crimes response.
+    // Never use an empty GM fallback in place of an unreadable native bucket.
+    async function hydrateScopedKey(key) {
+      if (!hydrated) return false;
+      if (!nativeCapable) return true;
+      if (!nativeEnabled) return false;
+      if (values.has(key)) return true;
+      try {
+        const loaded = await nativeApi.getMany([key]);
+        if (!loaded || typeof loaded !== "object" || Array.isArray(loaded)) return false;
+        if (!values.has(key)) values.set(key, loaded[key] ?? "{}");
+        return true;
+      } catch (_) { return false; }
+    }
+
     function scheduleFlush() {
       if (flushTimer !== null || !nativeEnabled || !hydrated) return;
       flushTimer = setTimeout(() => {
@@ -1530,6 +1674,25 @@
       return snapshot();
     }
 
+    // The history button is the only writer for its two keys. Check the
+    // store reload will prefer, not getRaw's current-page cache or a GM backup
+    // that could be shadowed by an older native record after reload.
+    async function writeVerifiedRaw(key, value) {
+      if (!hydrated || (nativeCapable && !nativeEnabled)) return false;
+      if (nativeEnabled) {
+        try { await nativeApi.setMany({ [key]: value }); }
+        catch (_) { /* Some hosts commit before rejecting; verify once. */ }
+        try {
+          const stored = await nativeApi.getMany([key]);
+          if (stored?.[key] !== value) return false;
+          values.set(key, value);
+          return true;
+        } catch (_) { return false; }
+      }
+      try { setFallback(key, value); } catch (_) {}
+      try { return getFallback(key, null) === value; } catch (_) { return false; }
+    }
+
     async function remove(key) {
       key = String(key);
       values.delete(key);
@@ -1551,7 +1714,7 @@
       catch (error) { lastError = errorCode(error); return null; }
     }
 
-    return { init, getRaw, setRaw, delete: remove, flush, usage, snapshot };
+    return { init, getRaw, setRaw, delete: remove, flush, usage, snapshot, writeVerifiedRaw, hydrateScopedKey };
   }
 
   const OCBulkStore = createOcBulkStore(globalThis);
@@ -1579,20 +1742,21 @@
   // (keyed by its unique OC id) into GM storage as we see it. Re-seeing the same
   // OC id never double-counts. This only captures OCs from the moment the user
   // starts running this version forward — it can't recover OCs already aged out.
-  const PROFIT_STORE_KEY = GMK.PROFIT_LEDGER;
-
-  /** Load the persistent ledger:
-   *  { [ocId]: {name, money, itemValue, respect, executedAt, items:{id:qty},
-   *             cost, costItems:{id:{qty,unit}}} }
-   *  `cost` / `costItems` are the consumed-material cost snapshotted at record time
-   *  (reusable tools are excluded). Older entries recorded before v3.10 have no
-   *  cost field — the renderer backfills those from the live API window when it can. */
-  function loadProfitLedger() {
-    try { return JSON.parse(OCBulkStore.getRaw(PROFIT_STORE_KEY, '{}')) || {}; }
-    catch (_) { return {}; }
+  function trackedProfitFactionId(faction) {
+    const value = faction?.basic?.id;
+    if (typeof value !== "number" && (typeof value !== "string" || !/^[1-9]\d*$/.test(value))) return null;
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 && String(id) === String(value) ? id : null;
   }
-  function saveProfitLedger(ledger) {
-    try { OCBulkStore.setRaw(PROFIT_STORE_KEY, JSON.stringify(ledger)); } catch (_) {}
+  const trackedProfitKey = id => "ocs_profit_ledger_faction_v1_" + id;
+  function readProfitLedger(key) {
+    try {
+      const records = JSON.parse(OCBulkStore.getRaw(key, "{}"));
+      return records && typeof records === "object" && !Array.isArray(records) ? records : null;
+    } catch (_) { return null; }
+  }
+  function loadTrackedProfitLedger(scope) {
+    return scope?.loaded ? readProfitLedger(trackedProfitKey(scope.id)) : null;
   }
 
   /** Payout tracking. OC cash lands in the faction wallet; paying members is a
@@ -1815,15 +1979,16 @@
              percentage: pct, type: type != null ? String(type) : null };
   }
 
-  function recordProfit(crimes, itemValues = {}, memberNames = {}) {
-    const ledger = loadProfitLedger();
+  function recordProfit(scope, crimes, itemValues = {}, memberNames = {}) {
+    const ledger = loadTrackedProfitLedger(scope);
+    if (ledger === null) return;
     let changed = false;
     for (const oc of Object.values(crimes || {})) {
       if (!oc || typeof oc !== 'object') continue;
       const status = (oc.status || '').toLowerCase();
       if (status !== 'successful' && status !== 'success') continue;
       const id = String(oc.id ?? '');
-      if (!id || ledger[id]) continue; // already recorded
+      if (!/^[1-9]\d*$/.test(id) || Object.hasOwn(ledger, id)) continue;
       const rewards = oc.rewards;
       if (!rewards) continue;
       const money = Number(rewards.money) || 0;
@@ -1858,7 +2023,7 @@
       };
       changed = true;
     }
-    if (changed) saveProfitLedger(ledger);
+    if (changed) OCBulkStore.setRaw(trackedProfitKey(scope.id), JSON.stringify(ledger));
     return ledger;
   }
 
@@ -4747,8 +4912,9 @@ function initOcMobileUi(root) {
         let pager=pagers.get(body);
         if(!pager){
           const rows=Array.from(body.rows);rows.forEach(annotate);
+          // Tables with their own pager still get mobile labels, but must not be paged twice.
           // Keep expandable row pairs together; their existing ledger pager owns them.
-          if(rows.length>20&&!rows.some(r=>r.matches('.ocm-fin-detail,.ocm-earn-detail,.ocm-pay-detail')||r.querySelector('[colspan]'))){
+          if(!table.hasAttribute('data-oc-native-pager')&&rows.length>20&&!rows.some(r=>r.matches('.ocm-fin-detail,.ocm-earn-detail,.ocm-pay-detail')||r.querySelector('[colspan]'))){
             const nav=document.createElement('div');nav.className='ocm-record-pager';nav.setAttribute('aria-label','Record pages');
             const prev=document.createElement('button'),next=document.createElement('button'),info=document.createElement('span');prev.type=next.type='button';prev.textContent='Previous';next.textContent='Next';info.setAttribute('role','status');nav.append(prev,info,next);table.after(nav);
             const pageKey=ocViewKey(table,root)||headers.map(h=>h.textContent).join('|');
@@ -5138,6 +5304,33 @@ function initOcMobileUi(root) {
    * Uses ocLookupKey because Torn serves "Guardian Ángels" where the wiki (and
    * therefore our key) says "Guardian Angels".
    */
+  // Card estimates always use successful crimes in the current API window.
+  // Finance's tracked and mixed-history review modes do not feed these cards.
+  function updateOcPayoutObservations(crimes, itemValues) {
+    const observations = Object.create(null);
+    for (const oc of Object.values(crimes || {})) {
+      if (!oc || normOcStatus(oc.status) !== 'successful' || !oc.rewards) continue;
+      const key = ocLookupKey(oc.name);
+      if (!key) continue;
+      const raw = oc.rewards.items;
+      const items = raw ? (Array.isArray(raw) ? raw : Object.values(raw)) : [];
+      let itemValue = 0;
+      for (const it of items) {
+        const id = String(it?.id || it?.item_id || '');
+        if (id) itemValue += (Number(itemValues[id]) || 0) * Number(it?.quantity || it?.qty || 1);
+      }
+      const total = (Number(oc.rewards.money) || 0) + (Number(itemValue) || 0);
+      if (!(total > 0)) continue;
+      const e = observations[key] || (observations[key] = { min: Infinity, max: 0, sum: 0, n: 0 });
+      e.min = Math.min(e.min, total);
+      e.max = Math.max(e.max, total);
+      e.sum += total;
+      e.n++;
+    }
+    for (const e of Object.values(observations)) e.avg = Math.round(e.sum / e.n);
+    _ocPayoutObserved = observations;
+  }
+
   function ocPayoutEstimate(ocName) {
     const key = ocLookupKey(ocName);
     const obs = _ocPayoutObserved && _ocPayoutObserved[key];
@@ -5148,13 +5341,13 @@ function initOcMobileUi(root) {
         : `${fmtMoney(obs.min)}–${fmtMoney(obs.max)}`;
       return {
         text,
-        title: `Your faction's own payouts across ${runs} — cash plus reward items priced at market. `
+        title: `Your faction's own payouts across ${runs} in the recent API window — cash plus reward items priced at market. `
              + `Average ${fmtMoney(obs.avg)}. Gross, before the members' cut.`,
       };
     }
     const est = OC_MONEY_ESTIMATES[key];
     if (!est) return null;
-    const published = "Torn's published range for this scenario (wiki.torn.com) — you haven't completed one yet, so this isn't your faction's own figure.";
+    const published = "Torn's published range for this scenario (wiki.torn.com) — there is no priced payout in your current API window, so this isn't your faction's own figure.";
     if (est.note && est.max == null) return { text: est.note, title: published };
     if (est.max != null && est.min == null) {
       return { text: `${est.note || ''} ${fmtMoney(est.max)}`.trim(), title: published };
@@ -5195,8 +5388,11 @@ function initOcMobileUi(root) {
       // but you can't hand them to someone else, so they don't count as stock.
       const quantity = Number(it.quantity);
       const loaned = Number(it.loaned);
+      const lt = it.loaned_to;
+      // Torn can send the no-holder sentinel as a number or a digit string.
+      const hasHolder = !!lt && !(typeof lt === 'string' && /^\s*0+\s*(?:,\s*0+\s*)*$/.test(lt));
       const fallback = it.loaned != null && Number.isFinite(loaned) && loaned >= 0 && Number.isFinite(quantity)
-        ? Math.max(0, quantity - loaned) : it.loaned_to ? 0 : quantity;
+        ? Math.max(0, quantity - loaned) : hasHolder ? 0 : quantity;
       const rawAvail = Number(it.available ?? fallback);
       const avail = Number.isFinite(rawAvail) ? Math.max(0, Math.floor(rawAvail)) : 0;
       armory[id] = (armory[id] || 0) + avail;
@@ -5205,8 +5401,7 @@ function initOcMobileUi(root) {
 
       // Loans. loaned_to is documented as "comma-separated ids" and can arrive as a
       // number (single holder) or a string ("123,456"). Empty/0 means nobody.
-      const lt = it.loaned_to;
-      if (lt !== null && lt !== undefined && lt !== '' && lt !== 0) {
+      if (hasHolder) {
         const uids = [...new Set(String(lt).split(',').map(s => s.trim()).filter(s => /^\d+$/.test(s) && Number(s) > 0))];
         for (const uid of uids) {
           loanedOut.push({
@@ -5220,6 +5415,27 @@ function initOcMobileUi(root) {
       }
     }
     return { armory, loanedOut, itemTypes };
+  }
+
+  function hasCompleteArmoryInventory(data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    const count = value => (typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value)))
+      && Number.isSafeInteger(Number(value)) && Number(value) >= 0;
+    return Object.entries(ARMORY_CATS).every(([kind, cat]) => {
+      const key = cat.keys.find(name => Object.hasOwn(data, name) && data[name] != null);
+      // Consumables is a native sub-tab, not an eighth requested v1 selection.
+      if (!key) return kind === 'consumables' && !Object.hasOwn(data, 'consumables');
+      const bucket = data[key];
+      if (!bucket || typeof bucket !== 'object') return false;
+      return Object.values(bucket).every(row => {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+        const id = row.ID ?? row.id ?? row.item_id;
+        if (!count(id) || Number(id) === 0) return false;
+        if (row.loaned_to != null && row.loaned_to !== '' && !/^\s*\d+\s*(?:,\s*\d+\s*)*$/.test(String(row.loaned_to))) return false;
+        if (row.available != null) return count(row.available);
+        return count(row.quantity) && (row.loaned == null || count(row.loaned));
+      });
+    });
   }
 
   function parseArmoryInventory(data) {
@@ -5245,7 +5461,7 @@ function initOcMobileUi(root) {
       apiFetch('/faction?selections=members', apiKey),
       // One v1 request covers supported inventory selections, including medical.
       // Do not depend on current OC requirements to find old outstanding loans.
-      apiFetchV1('/faction?selections=' + [...new Set(Object.values(ARMORY_CATS).map(cat => cat.selection))].join(','), apiKey).catch(() => ({})),
+      apiFetchV1('/faction?selections=' + [...new Set(Object.values(ARMORY_CATS).map(cat => cat.selection))].join(','), apiKey).catch(() => null),
       apiFetch('/user?selections=basic', apiKey).catch(() => ({})),
       // Faction funds log ("X gave $Y to Z") — legacy payout fallback only.
       apiFetch(giveFundsPath, apiKey).catch(err => ({ __err: String((err && err.message) || err) })),
@@ -5267,7 +5483,8 @@ function initOcMobileUi(root) {
     // Torn returns one entry per stock line, so an item can appear several times:
     // once "available" and once per loan. loaned_to is comma-separated user IDs.
     // Retain category evidence even when catalog lookup is unavailable.
-    const { armory, loanedOut, itemTypes: inventoryTypes } = parseArmoryInventory(utilData);
+    const inventoryVerified = hasCompleteArmoryInventory(utilData);
+    const { armory, loanedOut, itemTypes: inventoryTypes } = parseArmoryInventory(inventoryVerified ? utilData : null);
 
     // Collect item IDs referenced in active OC slots so we can resolve their names
     const itemIds = new Set();
@@ -5377,7 +5594,7 @@ function initOcMobileUi(root) {
       }));
     }
 
-    return { faction, members: members.members || {}, armory, itemNames, itemValues, itemTypes, lastOc, exMemberNames, viewerId, loanedOut };
+    return { faction, members: members.members || {}, armory, itemNames, itemValues, itemTypes, lastOc, exMemberNames, viewerId, loanedOut, inventoryVerified };
   }
 
   // ─── BUILD UI ────────────────────────────────────────────────────────────────
@@ -5470,6 +5687,7 @@ function initOcMobileUi(root) {
             <input id="ocm-api-input" type="password" placeholder="Paste your API key (faction read access)" style="flex:1;min-width:160px" />
             <button id="ocm-save-key-btn" class="ocm-cfg-btn">Save & Load</button>
           </div>
+          <div style="font-size:11px;color:var(--ocm-text-muted);margin-top:6px">Check my items uses your verified signed-in account's existing Torn key to read the selected personal inventory category via Torn's API. It does not store or share inventory responses or send items.</div>
         </div>
         <div class="ocm-cfg-section">
           <div class="ocm-cfg-label">TornStats API Key
@@ -5789,7 +6007,7 @@ function initOcMobileUi(root) {
       }));
   }
 
-  function renderDashboard(faction, memberMap, armory, itemNames, lastOc, exMemberNames = {}, itemValues = {}, viewerId = null, loanedOut = [], itemTypes = {}) {
+  function renderDashboard(faction, memberMap, armory, itemNames, lastOc, exMemberNames = {}, itemValues = {}, viewerId = null, loanedOut = [], itemTypes = {}, trackedScope = null) {
     const _ocViewState = captureOcViewState(document.getElementById('ocm-root'));
     try {
     // The dashboard DOM only exists while Torn's Crimes tab is showing — an async
@@ -5797,6 +6015,8 @@ function initOcMobileUi(root) {
     if (!document.getElementById('ocm-root')) return;
     OCM_FACTION_NAME = faction?.basic?.name || faction?.name || '';
     const crimes = faction.crimes || {};
+    updateOcPayoutObservations(crimes, itemValues);
+    if (location.hash.includes('tab=crimes')) annotateNativeOcCards();
     // Make sure tab strip is visible (might have been hidden in a previous member-mode render)
     const _tabsEl = document.getElementById('ocm-tabs');
     if (_tabsEl) _tabsEl.style.display = '';
@@ -6251,7 +6471,7 @@ function initOcMobileUi(root) {
     }
 
     // ── Shared model + helpers → ctx handed to each per-tab renderer
-    const ctx = { faction, memberMap, armory, itemNames, lastOc, exMemberNames, itemValues, viewerId, loanedOut, crimes, mInfo, memberById, assignedIds, readyOcs, planningOcs, recruitingOcs, blockedOcs, crimeDiffMap, ACTIVE, freeMembers, freeRecruits, recruitingByDiff, anyBelowMin, sortedDiffs, activeOcCount, now, stuckOcs, itemName, fmtRelative, fmtOcRelative, scoreSlotForMember, buildBestSlotAssignment, getBestSlotForMember, renderMembersTable };
+    const ctx = { faction, memberMap, armory, inventoryVerified: trackedScope?.inventoryVerified === true, itemNames, lastOc, exMemberNames, itemValues, viewerId, loanedOut, crimes, mInfo, memberById, assignedIds, readyOcs, planningOcs, recruitingOcs, blockedOcs, crimeDiffMap, ACTIVE, freeMembers, freeRecruits, recruitingByDiff, anyBelowMin, sortedDiffs, activeOcCount, now, stuckOcs, itemName, fmtRelative, fmtOcRelative, scoreSlotForMember, buildBestSlotAssignment, getBestSlotForMember, renderMembersTable };
 
     renderOcGridsSection(ctx);
     renderActionSection(ctx);
@@ -6294,8 +6514,8 @@ function initOcMobileUi(root) {
     }
     for (const [uid, nm] of Object.entries(exMemberNames || {})) if (nm && !memberNames[String(uid)]) memberNames[String(uid)] = nm;
 
-    recordProfit(crimes, itemValues, memberNames);
-    renderFinanceSection(crimes, armory, itemNames, itemValues, loanedOut, memberNames, itemTypes);
+    recordProfit(trackedScope, crimes, itemValues, memberNames);
+    renderFinanceSection(crimes, armory, itemNames, itemValues, loanedOut, memberNames, itemTypes, trackedScope);
 
     renderStatusSection(ctx);
     renderOptimizeSection(ctx);
@@ -6793,9 +7013,11 @@ function initOcMobileUi(root) {
             : req.is_available === false ? (armory[String(req.id)] ? 'armory' : 'missing') : 'unknown';
           const cls  = { ok: 't-ok', armory: 't-armory', missing: 't-missing', open: 't-open', unknown: 't-unknown' }[st];
           const icon = { ok: '✓', armory: '🏛', missing: '✗', open: '?', unknown: '?' }[st];
-          const tip  = { ok: 'Has the item', armory: 'In armory — needs loaning', missing: 'MISSING — not in armory', open: 'Needed once filled', unknown: 'Item availability unknown' }[st];
+          const stockUnknown = st === 'missing' && !ctx.inventoryVerified;
+          const tip  = stockUnknown ? 'Member is missing the item; Armoury stock could not be verified.' : { ok: 'Has the item', armory: 'In armory — needs loaning', missing: 'MISSING — not in armory', open: 'Needed once filled', unknown: 'Item availability unknown' }[st];
           const kind = (req.is_reusable ?? false) ? '🔧' : '📦';
-          tags.push(`<a class="oc2-tag ${cls}" href="${marketUrlOf(req.id)}" target="_blank" title="${esc(itemName(req))} ${kind}\n${tip}\nClick to open item market">${icon}${kind}</a>`);
+          if (stockUnknown) tags.push(`<span class="oc2-tag ${cls}" title="${esc(itemName(req))} - ${tip}">${icon}${kind}</span>`);
+          else tags.push(`<a class="oc2-tag ${cls}" href="${marketUrlOf(req.id)}" target="_blank" title="${esc(itemName(req))} ${kind}\n${tip}\nClick to open item market">${icon}${kind}</a>`);
         }
         // TornStats CPR badge.
         //
@@ -9165,17 +9387,48 @@ function initOcMobileUi(root) {
       // mode: 'give' (loan it TO them) or 'retrieve' (take it BACK from them).
       // These drive different controls on different ROWS of the armory. Treating a
       // retrieve as a give loans out a SECOND copy — the exact opposite of intent.
-      GM_setValue(GMK.LOAN_INTENT, JSON.stringify({ mode: 'give', ...intent, ts: Math.floor(Date.now() / 1000) }));
-    } catch (_) {}
+      // Distinguish repeat clicks even when the same action was saved this second.
+      const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID() : 'loan-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+      const payload = JSON.stringify({ mode: 'give', ...intent, requestId, ts: Math.floor(Date.now() / 1000) });
+      GM_setValue(GMK.LOAN_INTENT, payload);
+      return GM_getValue(GMK.LOAN_INTENT, 'null') === payload;
+    } catch (_) { return false; }
   }
-  /** Read + consume a fresh loan intent (one-shot; stale ones are discarded). */
+  const LOAN_INTENT_BLOCKED_KEY = 'ocs_loan_intent_blocked_v1';
+  let _blockedLoanIntent = null;
+
+  /** Prepare a dialog only after confirming the saved request was consumed. */
   function takeLoanIntent() {
-    let it = null;
-    try { it = JSON.parse(GM_getValue(GMK.LOAN_INTENT, 'null')); } catch (_) { return null; }
+    let raw, it;
+    try {
+      raw = GM_getValue(GMK.LOAN_INTENT, 'null');
+      it = JSON.parse(raw);
+    } catch (_) { return null; }
     if (!it || !it.itemId) return null;
-    GM_setValue(GMK.LOAN_INTENT, 'null');                       // consume — fire once only
-    if ((Math.floor(Date.now() / 1000) - (it.ts || 0)) > LOAN_INTENT_TTL) return null;
-    return it;
+    const stale = (Math.floor(Date.now() / 1000) - (it.ts || 0)) > LOAN_INTENT_TTL;
+    const attempt = typeof it.requestId === 'string' && it.requestId
+      ? 'id:' + it.requestId : 'legacy:' + raw;
+    function decline() {
+      if (stale || _blockedLoanIntent === attempt) return null;
+      _blockedLoanIntent = attempt;
+      // Same-tab reload should not replay a failed consume if GM storage recovers.
+      // This is a best-effort replay guard, not a cross-tab lock.
+      try { sessionStorage.setItem(LOAN_INTENT_BLOCKED_KEY, attempt); } catch (_) {}
+      ocmToast('Could not verify this Armoury action was cleared. Select the loan again, or open it manually and check the item and member before confirming.', 'warn');
+      return null;
+    }
+    if (_blockedLoanIntent === attempt) return null;
+    let wasBlocked = false;
+    try { wasBlocked = sessionStorage.getItem(LOAN_INTENT_BLOCKED_KEY) === attempt; } catch (_) {}
+    if (wasBlocked) return decline();
+    try {
+      // Do not clear a replacement seen before the write. GM has no atomic compare-and-set.
+      if (GM_getValue(GMK.LOAN_INTENT) !== raw) return decline();
+      GM_setValue(GMK.LOAN_INTENT, 'null');
+      if (GM_getValue(GMK.LOAN_INTENT) !== 'null') return decline();
+    } catch (_) { return decline(); }
+    return stale ? null : it;
   }
 
   /**
@@ -9255,7 +9508,7 @@ function initOcMobileUi(root) {
     initLoanAutofill();
   }
 
-  function wireLoanGoButtons(container) {
+  function wireLoanGoButtons(container, allow = null) {
     (container || document).querySelectorAll('.ocm-loan-go').forEach(a => {
       // renderFinanceSection wires all of #ocm-root (which contains the Armoury
       // pane) and _armWire wires that pane again — without this guard the same
@@ -9266,11 +9519,30 @@ function initOcMobileUi(root) {
       a._ocmLoanWired = true;
       a.addEventListener('click', (e) => {
         e.preventDefault();
+        if (mobileLoanView() && !e.isTrusted) return;
+        if (allow && !allow(a)) return;
+        // An eligible new choice supersedes any earlier search or prefill,
+        // even when userscript storage cannot save the new selection.
+        ++_loanAutofillGeneration;
+        _cancelMobileLoan?.();
         const sub = a.dataset.sub || armorySubOfItem(a.dataset.item);
-        setLoanIntent({
+        const intent = {
           mode: a.dataset.mode || 'give', itemId: a.dataset.item, itemName: a.dataset.itemname,
           uid: a.dataset.uid, memberName: a.dataset.member, qty: 1, sub,
-        });
+        };
+        clearMobileLoanIntent();
+        if (intent.mode === 'give' && mobileLoanView()) {
+          if (!validMobileLoan(intent) || !stageMobileLoan(intent)) {
+            ocmToast('Could not prepare this mobile loan. No item was moved. Try again or use the native Armoury.', 'warn');
+            return;
+          }
+          armouryGoToSub(sub);
+          return;
+        }
+        if (!setLoanIntent(intent)) {
+          ocmToast('Could not verify this Armoury action was saved. Try again, or handle it manually and check the item and member before confirming.', 'warn');
+          return;
+        }
         armouryGoToSub(sub);
       });
     });
@@ -9650,6 +9922,47 @@ function initOcMobileUi(root) {
   // resets on a fresh page load but survives re-renders (hashchange between subs).
   let _nativeLoansCollapsed = false;
   let _nativeLoanListGeneration = 0;
+  let _loanWorklistLocal = null;
+  const loanWorklistUnavailable = 'The latest refresh could not verify the faction loan worklist. Open Crimes and refresh OC Suite before preparing loans or retrieving items.';
+  function saveLoanWorklist(snapshot) {
+    _loanWorklistLocal = { observedAt: Date.now(), ...snapshot };
+    try { GM_setValue(GMK.LOAN_SNAPSHOT, JSON.stringify(_loanWorklistLocal)); } catch (_) {}
+  }
+  const inventoryUnavailable = 'Armoury inventory could not be verified. Open Crimes and refresh OC Suite before relying on stock, preparing loans, or retrieving items.';
+  const worklistWarning = snap => snap?.reason === 'inventory' ? inventoryUnavailable : loanWorklistUnavailable;
+  function markLoanWorklistUnavailable(reason) {
+    _armDataCache = null;
+    saveLoanWorklist({ version: 1, unavailable: true, ...(reason ? {reason} : {}) });
+    if (document.getElementById('ocm-pane-armoury')) renderArmoury();
+    if (document.getElementById('ocm-native-loans')) mountNativeLoanList();
+  }
+
+  const loanTimeUnverified = 'The saved loan worklist has no valid timestamp. Open Crimes and refresh OC Suite before preparing loans or retrieving items.';
+  const loanWorklistStamp = (value, latest) => Number.isSafeInteger(value) && value > 0 && value <= latest;
+  function selectNativeLoanSnapshot(local, saved, now = Date.now()) {
+    if (!local) return saved;
+    // Only a credible timestamp on the versioned format can supersede in-page evidence.
+    if (saved?.version === 1 && loanWorklistStamp(saved.observedAt, now)
+      && loanWorklistStamp(local.observedAt, now) && saved.observedAt > local.observedAt) return saved;
+    return local;
+  }
+
+  function nativeLoanTimeValid(snap, now) {
+    return loanWorklistStamp(snap.ts, Math.floor(now / 1000))
+      && (snap.version !== 1 || loanWorklistStamp(snap.observedAt, now));
+  }
+  function readNativeLoanSnapshot(now) {
+    const saved = JSON.parse(GM_getValue(GMK.LOAN_SNAPSHOT, 'null'));
+    return selectNativeLoanSnapshot(_loanWorklistLocal, saved, now);
+  }
+  function nativeLoanClickWarning(snap, stamp, now) {
+    if (!snap) return loanWorklistUnavailable;
+    if (snap.unavailable === true) return worklistWarning(snap);
+    if (!nativeLoanTimeValid(snap, now)) return loanTimeUnverified;
+    if (now / 1000 - snap.ts > 300) return 'This loan worklist is out of date. Open Crimes and refresh OC Suite before preparing loans or retrieving items.';
+    if (JSON.stringify(snap) !== stamp) return 'This loan worklist changed. Open Crimes and refresh OC Suite before preparing loans or retrieving items.';
+    return '';
+  }
 
   function nativeLoanCardHtml(snap) {
     const wrapStyle = 'background:#0f1728;border:1px solid #223a58;border-radius:8px;padding:12px 14px;margin:0 0 14px;color:#dbe6f5;font:12px/1.6 Arial,Helvetica,sans-serif';
@@ -9664,9 +9977,21 @@ function initOcMobileUi(root) {
         <div id="ocm-native-loans-body" style="${_nativeLoansCollapsed ? 'display:none;' : ''}color:#8ea3bd;margin-top:4px">Open the faction's <b>Crimes</b> tab once (that's where OC Suite computes this) and the loan worklist will show up here.</div>
       </div>`;
     }
-    const ageM = Math.max(0, Math.round((Date.now() / 1000 - (snap.ts || 0)) / 60));
+    if (snap.unavailable === true) {
+      return '<div id="ocm-native-loans-inner" style="' + wrapStyle + '">' + head('')
+        + '<div id="ocm-native-loans-body" style="' + (_nativeLoansCollapsed ? 'display:none;' : '') + 'margin-top:6px" role="status">'
+        + worklistWarning(snap) + '</div></div>';
+    }
+    const now = Date.now();
+    if (!nativeLoanTimeValid(snap, now)) {
+      return '<div id="ocm-native-loans-inner" style="' + wrapStyle + '">' + head('')
+        + '<div id="ocm-native-loans-body" style="' + (_nativeLoansCollapsed ? 'display:none;' : '') + 'margin-top:6px" role="status">'
+        + loanTimeUnverified + '</div></div>';
+    }
+    const ageS = now / 1000 - snap.ts;
+    const ageM = Math.round(ageS / 60);
     const ageTxt = ageM < 1 ? 'just now' : ageM < 60 ? `${ageM}m ago` : `${Math.round(ageM / 60)}h ago`;
-    if (ageM > 5) {
+    if (ageS > 300) {
       return `<div id="ocm-native-loans-inner" style="${wrapStyle}">${head(`<span style="color:#e0a83a;font-size:10.5px">as of ${ageTxt}</span>`)}
         <div id="ocm-native-loans-body" style="${_nativeLoansCollapsed ? 'display:none;' : ''}margin-top:6px">This loan worklist is out of date. <a href="/factions.php?step=your#/tab=crimes" style="color:#5ad1e0">Open Crimes and refresh OC Suite</a> before preparing loans or retrieving items.</div></div>`;
     }
@@ -9710,12 +10035,13 @@ function initOcMobileUi(root) {
     const sub = activeArmourySub() || (subMatch ? subMatch[1].toLowerCase() : '');
     if (!NATIVE_LOAN_SUBS.has(sub)) return; // Loot/Points/Deposit aren't give-able
 
-    const cancelled = () => generation !== _nativeLoanListGeneration || !location.hash.includes('tab=armoury');
+    const route = location.href;
+    const cancelled = () => generation !== _nativeLoanListGeneration || location.href !== route;
     const firstRow = await waitForEl('.item-list li .img-wrap[data-itemid]', 15000,
       el => nativeArmouryWrap()?.contains(el), cancelled);
-    if (!firstRow) return;
+    if (!firstRow || cancelled()) return;
     const wrap = nativeArmouryWrap();
-    if (!wrap || !wrap.parentElement) return;
+    if (!wrap || !wrap.parentElement || !wrap.contains(firstRow)) return;
 
     let card = document.getElementById('ocm-native-loans');
     if (!card) {
@@ -9723,10 +10049,22 @@ function initOcMobileUi(root) {
       card.id = 'ocm-native-loans';
       wrap.parentElement.insertBefore(card, wrap);
     }
-    let snap = null;
-    try { snap = JSON.parse(GM_getValue(GMK.LOAN_SNAPSHOT, 'null')); } catch (_) {}
+    let snap = _loanWorklistLocal;
+    try { snap = readNativeLoanSnapshot(Date.now()); } catch (_) {}
+    const stamp = JSON.stringify(snap);
     card.innerHTML = nativeLoanCardHtml(snap);
-    wireLoanGoButtons(card);
+    wireLoanGoButtons(card, a => {
+      if (cancelled() || !card.isConnected || !card.contains(a) || card.parentElement !== wrap.parentElement || nativeArmouryWrap() !== wrap) return false;
+      let warning;
+      try {
+        const now = Date.now();
+        warning = nativeLoanClickWarning(readNativeLoanSnapshot(now), stamp, now);
+      } catch (_) { warning = loanWorklistUnavailable; }
+      if (!warning) return true;
+      const body = card.querySelector('#ocm-native-loans-body');
+      if (body) { body.setAttribute('role', 'status'); body.textContent = warning; }
+      return false;
+    });
     const toggle = () => {
       _nativeLoansCollapsed = !_nativeLoansCollapsed;
       const body = card.querySelector('#ocm-native-loans-body');
@@ -9802,11 +10140,14 @@ function initOcMobileUi(root) {
         const titleEl = nativeOcTitleEl(card);
         if (!titleEl) continue;
         const est = ocPayoutEstimate(titleEl.textContent);
-        if (!est) continue;
-        const label = '💰 ' + est.text;
         const sib = titleEl.nextElementSibling;
+        if (!est) {
+          if (sib?.classList.contains(OCM_MONEY_BADGE)) sib.remove();
+          continue;
+        }
+        const label = '💰 ' + est.text;
         if (sib && sib.classList.contains(OCM_MONEY_BADGE)) {
-          if (sib.textContent === label && sib.dataset.skin === skin.stamp) continue; // current
+          if (sib.textContent === label && sib.dataset.skin === skin.stamp && sib.title === est.title) continue; // current
           sib.remove();                              // scenario or theme changed
         }
         const b = document.createElement('span');
@@ -9879,14 +10220,333 @@ function initOcMobileUi(root) {
    * so each mode hunts for its own row AND its own control.
    */
   let _loanAutofillGeneration = 0;
+  let _cancelMobileLoan = null;
+  const mobileLoanKey = 'ocm:mobile-loan-draft:v2';
+  let mobileLoanDraft = null;
+  function validMobileLoan(intent) {
+    const validId = value => /^[1-9]\d{0,14}$/.test(String(value ?? ''));
+    const label = String(intent?.itemName || '').trim();
+    const member = String(intent?.memberName || '').trim();
+    return intent?.mode === 'give' && validId(intent.itemId) && validId(intent.uid) &&
+      label.length > 0 && label.length <= 100 && member.length > 0 && member.length <= 64 && !/[\r\n\[\]]/.test(member);
+  }
+  function clearMobileLoanIntent() {
+    mobileLoanDraft = null;
+    try { sessionStorage.removeItem(mobileLoanKey); } catch (_) {}
+  }
+  function stageMobileLoan(intent) {
+    // No GM roundtrip or shared cross-tab pending slot for mobile Gives.
+    const draft = { ...intent, createdAt: Date.now() };
+    mobileLoanDraft = draft;
+    try {
+      const value = JSON.stringify(draft);
+      sessionStorage.setItem(mobileLoanKey, value);
+      return sessionStorage.getItem(mobileLoanKey) === value || location.pathname === '/factions.php';
+    } catch (_) {
+      return location.pathname === '/factions.php'; // same-document navigation can use the in-memory draft
+    }
+  }
+  function takeMobileLoanIntent() {
+    let draft = mobileLoanDraft;
+    try {
+      if (!draft) draft = JSON.parse(sessionStorage.getItem(mobileLoanKey) || 'null');
+      sessionStorage.removeItem(mobileLoanKey);
+      if (sessionStorage.getItem(mobileLoanKey) !== null) draft = mobileLoanDraft;
+    } catch (_) { draft = mobileLoanDraft; }
+    mobileLoanDraft = null;
+    const now = Date.now();
+    return validMobileLoan(draft) && Number.isSafeInteger(draft.createdAt) &&
+      draft.createdAt <= now && now - draft.createdAt <= 2 * 60 * 1000 ? draft : null;
+  }
+  function armouryLoanRoute() {
+    const url = new URL(location.href, 'https://www.torn.com');
+    if (url.pathname !== '/factions.php') return null;
+    const hash = new URLSearchParams(url.hash.replace(/^#\/?/, ''));
+    const tabs = hash.getAll('tab');
+    const steps = [...url.searchParams.getAll('step'), ...hash.getAll('step')];
+    if (tabs.length !== 1 || tabs[0] !== 'armoury' || steps.some(step => step !== 'your')) return null;
+    // Category/page changes aren't faction changes.
+    const context = (params, isHash) => [...params].filter(([key]) =>
+      !['type', 'sub', 'start', 'page'].includes(key.toLowerCase()) && !(isHash && key === 'tab'))
+      .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    return JSON.stringify([url.origin, url.pathname, context(url.searchParams, false), context(hash, true)]);
+  }
+  function mobileLoanView() {
+    return !!(window.PDA_storage || window.flutter_inappwebview ||
+      typeof window.PDA_getTabState === 'function' || typeof window.PDA_httpGet === 'function' ||
+      (typeof GM_info !== 'undefined' && GM_info?.scriptHandler === 'Torn PDA') ||
+      window.matchMedia?.('(max-width: 720px), (pointer: coarse)').matches);
+  }
+  function mobileLoanPager(pagers, visible, enabled) {
+    // A visible native pagination widget must uniquely identify the next page.
+    // Don't infer “next” from unrelated page links, clone widgets, or counts.
+    const valid=pagers.filter(visible);
+    if(valid.length!==1)return null;
+    const [pager]=valid;
+    const active=[...pager.querySelectorAll('.page-number.active,.page-number[aria-current="page"]')].filter(visible);
+    const last=[...pager.querySelectorAll('.page-number.last')].filter(visible);
+    if(active.length!==1||last.length!==1)return null;
+    const parse=n=>/^\d{1,5}$/.test(n.textContent.trim())?Number(n.textContent.trim()):NaN;
+    const current=parse(active[0]),total=parse(last[0]);
+    if(!(current>=1&&total>=current))return null;
+    const arrows=[...new Set([...pager.querySelectorAll('i.pagination-right')].filter(visible)
+      .map(icon=>icon.closest('a')).filter(a=>a&&pager.contains(a)&&enabled(a)))];
+    return {current,total,next:current<total&&arrows.length===1?arrows[0]:null};
+  }
+  function prepareMobileLoan(intent, generation, sameRoute) {
+    if (!validMobileLoan(intent)) return;
+    const recipient = String(intent.memberName).trim() + ' [' + intent.uid + ']';
+    const item = String(intent.itemId);
+    const wanted = NATIVE_LOAN_SUBS.has(intent.sub) ? intent.sub : null;
+    const category = Object.values(ARMORY_CATS).find(cat => cat.sub === wanted);
+    const actionSelector = '[data-role="loan"],[data-role="give"],[data-role="retrieve"]';
+    const formSelector = '.loan-cont,[data-role="loan-form"],form[data-action="loan"]';
+    const userSelector='input[name="user"],input.ac-search';
+    const quantitySelector='input.quantity,input[name="quantity"],input[name="qty"]';
+    const owned=(form,selector)=>[...form.querySelectorAll(selector)]
+      .filter(field=>field.closest(formSelector)===form);
+    const rowSelector = '.item-list li,[data-role="armoury-item"],[data-role="armory-item"]';
+    _cancelMobileLoan?.();
+    let requestedRow = null, priorRows = null, priorOpen = null, priorCategory = null;
+    let finished = false, fillTimer = null, deadline = null, bridgeTimer = null;
+    let filled = null;
+    const touched = new WeakSet();
+    let bridge = typeof window.PDA_getTabState === 'function' ? 'pending' : 'none';
+    const current = () => generation === _loanAutofillGeneration && sameRoute();
+    const foreground = () => !['pending', 'inactive'].includes(bridge) && document.visibilityState !== 'hidden';
+    const canAuto = () => foreground() && bridge !== 'unknown';
+    const visible = node => !!(node?.isConnected && node.getClientRects().length &&
+      !node.closest('[hidden], [inert], [aria-hidden="true"]') && getComputedStyle(node).visibility === 'visible');
+    const rowOf = node => node?.closest?.(rowSelector) || node?.closest?.('li') || null;
+    const isFreeExact = row => {
+      if (!visible(row) || row.querySelector('.loaned a[href*="XID="]') ||
+          [...row.querySelectorAll('[data-role="retrieve"]')].some(control=>enabled(control))) return false;
+      const ids = [...row.querySelectorAll('.img-wrap[data-itemid], [data-role="item-image"][data-itemid]')]
+        .filter(node => rowOf(node) === row && visible(node)).map(node => node.dataset.itemid);
+      if (row.matches('[data-role="armoury-item"][data-itemid],[data-role="armory-item"][data-itemid]')) ids.push(row.dataset.itemid);
+      return ids.length > 0 && ids.every(id => id === item);
+    };
+    const rows = () => [...new Set([...document.querySelectorAll('.img-wrap[data-itemid], [data-role="item-image"][data-itemid], [data-role="armoury-item"][data-itemid], [data-role="armory-item"][data-itemid]')]
+      .map(rowOf).filter(isFreeExact))];
+    const openForms = list => [...new Set(list.flatMap(row => {
+      const matches=[...row.querySelectorAll(formSelector)].filter(form=>rowOf(form)===row&&visible(form));
+      // One form can have two matching wrappers; keep owners with their own fields
+      // and do not collapse distinct open siblings or separately owned inputs.
+      return matches.filter(form=>!matches.some(other=>other!==form&&form.contains(other)) ||
+        owned(form,userSelector+','+quantitySelector).length>0);
+    }))];
+    const enabled = node => visible(node) && !node.disabled && !node.readOnly &&
+      !node.closest('[aria-disabled="true"], .disabled');
+    const seenCategory = () => activeArmourySub();
+    const canUseCategory = () => {
+      const sub = seenCategory();
+      // A known Deposit/Points/etc. screen is never a suitable loan surface.
+      // An exact native row can establish a category even when a mobile tab
+      // strips its selected marker or the catalogue category was stale.
+      return !sub || NATIVE_LOAN_SUBS.has(sub);
+    };
+    const el = (tag,text) => { const n=document.createElement(tag); if(text) n.textContent=text; return n; };
+    const card = el('section');
+    card.id = 'ocm-mobile-loan-guide';
+    card.setAttribute('aria-label','OC Suite loan guide');
+    const categoryLabel=category?.label || (wanted ? wanted[0].toUpperCase()+wanted.slice(1) : '');
+    card.style.cssText='box-sizing:border-box;max-width:100%;margin:8px 0;padding:12px;border:1px solid #487286;border-inline-start:3px solid #64d7ea;border-radius:9px;color:#e8f6ff;background:#111d2b;font:14px/1.45 system-ui,sans-serif;overflow-wrap:anywhere';
+    const summary=el('strong', intent.itemName+' → '+recipient);
+    const status=el('p');status.setAttribute('role','status');status.style.margin='6px 0';
+    const actions=el('div');actions.style.cssText='display:flex;flex-wrap:wrap;gap:6px';
+    const control=(label,onClick)=>{
+      const node=el('button',label);node.type='button';
+      node.style.cssText='min-height:44px;max-width:100%;padding:7px 9px;border:1px solid #648797;border-radius:6px;background:#223d50;color:#f0faff;font:inherit;white-space:normal;overflow-wrap:anywhere';
+      node.addEventListener('click',event=>{if(event.isTrusted&&current()&&foreground())onClick();});actions.append(node);return node;
+    };
+    const categoryButton=control('Open '+(categoryLabel || 'category'),()=>{
+      const link=categoryLink();
+      if (link) link.click(); // only a category tab, on an explicit user gesture
+    });
+    const itemButton=control('Find item on this page',()=>{
+      const available=rows();
+      const loanable=available.filter(row=>[...row.querySelectorAll('[data-role="loan"]')].some(enabled));
+      if(loanable.length===1 && canUseCategory()) loanable[0].scrollIntoView({block:'center'});
+    });
+    const nextButton=control('Find next Armoury page',()=>{
+      const pager=findPager();
+      if(!pager?.next || rows().length || requestedRow || filled)return;
+      pager.next.scrollIntoView({block:'center',inline:'nearest'});
+      pager.next.focus?.({preventScroll:true});
+      paint('Tap Torn’s highlighted or focused next-page arrow. OC Suite will not change pages for you.');
+    });
+    const prefillButton=control('Prefill open Loan form',()=>{
+      if(!tryFill(true))paint('Could not verify one editable recipient and quantity. Close extra Loan forms or enter both values manually on the exact item.');
+    });
+    control('Dismiss',()=>stop());
+    card.append(summary,status,actions);
+    const note=text=>{if(status.textContent!==text)status.textContent=text;};
+    const hidden=(node,yes)=>{
+      if(node.hidden!==yes || node.style.display!==(yes?'none':'')){
+        node.hidden=yes; node.style.display=yes?'none':'';
+      }
+    };
+    const categoryLink=()=>{
+      if(!wanted || seenCategory()===wanted) return null;
+      const links=[...document.querySelectorAll('#faction-armoury-tabs a[href]')].filter(link=>{
+        const slug=(link.getAttribute('href')||'').match(/(?:[?&#])sub=([a-z]+)(?:&|$)/i)?.[1]?.toLowerCase();
+        return enabled(link)&&slug===wanted;
+      });
+      return links.length===1?links[0]:null;
+    };
+    function findPager(){
+      const sub=seenCategory();
+      if(!sub||!NATIVE_LOAN_SUBS.has(sub)||(wanted&&wanted!==sub))return null;
+      const containers=[...document.querySelectorAll('.armoury-tabs,.armory-tabs')].filter(visible);
+      const scoped=containers.length===1?containers[0]:null;
+      if(!scoped)return null;
+      return mobileLoanPager([...scoped.querySelectorAll('.pagination-wrap')],visible,enabled);
+    }
+    function paint(override) {
+      if(finished || !current())return;
+      const strip=document.getElementById('faction-armoury-tabs');
+      const actual=foreground();
+      if (filled && (!visible(filled.form) || !isFreeExact(rowOf(filled.form)) || !canUseCategory())) {
+        stop(); return;
+      }
+      const anchor=filled?.form || (visible(strip) ? strip : null);
+      if(anchor && card.nextElementSibling!==anchor)anchor.before(card);
+      else if(!anchor && card.parentElement!==document.body)document.body.prepend(card);
+      hidden(card, bridge==='inactive' || document.visibilityState==='hidden');
+      if (filled) {
+        hidden(categoryButton,true); hidden(itemButton,true); hidden(prefillButton,true); hidden(nextButton,true);
+        note(filled.autocomplete
+          ? 'Fields filled, not submitted. If Torn requires a suggestion, replace the name with the player ID above, then tap the matching player before confirming.'
+          : 'Fields filled, not submitted. Verify the recipient and item before confirming in Torn.');
+        return;
+      }
+      const candidates=canUseCategory()&&actual?rows():[];
+      const forms=openForms(candidates);
+      const loans=candidates.filter(row=>[...row.querySelectorAll('[data-role="loan"]')].some(enabled));
+      hidden(categoryButton,!actual||!categoryLink()||candidates.length!==0);
+      hidden(itemButton,loans.length!==1);
+      hidden(prefillButton,!actual||forms.length===0);
+      const pager=actual&&!candidates.length&&!requestedRow?findPager():null;
+      hidden(nextButton,!pager?.next);
+      const pagingMessage=pager?.next?'Item not on page '+pager.current+' of '+pager.total+'. Tap Find next Armoury page to locate Torn’s arrow.':
+        pager&&pager.current===pager.total?'Item not on this last page ('+pager.current+' of '+pager.total+'). Check the other pages manually.':
+        'Item not found on this page. Check another page in this category.';
+      note(override || (!actual ? 'Waiting for this Armoury tab to become active.'
+        : forms.length>1 ? 'More than one matching Loan form is open. Close the extras before filling.'
+        : forms.length===1 ? 'Matching Loan form open. Tap Prefill if the fields are still blank.'
+        : loans.length ? 'Tap the item’s native Loan option. Nothing will be submitted by OC Suite.'
+        : candidates.length ? 'The item is visible, but its Loan option is unavailable. Check stock and permissions.'
+        : !anchor ? 'Waiting for the Armoury controls. If they do not load, reopen Armoury and start the loan again.'
+        : wanted && seenCategory()!==wanted ? 'Open '+categoryLabel+' to find this item. Deposit cannot loan it.'
+        : pagingMessage));
+    }
+    const cleanups=[];
+    function listen(target,event,fn,options) {
+      target.addEventListener(event,fn,options);
+      cleanups.push(()=>target.removeEventListener(event,fn,options));
+    }
+    function stop() {
+      if(finished)return;
+      finished=true;
+      if(_cancelMobileLoan===stop)_cancelMobileLoan=null;
+      clearTimeout(deadline); clearTimeout(fillTimer); clearTimeout(bridgeTimer); observer.disconnect();
+      for(const remove of cleanups)remove();
+      card.remove();
+    }
+    function tryFill(manual) {
+      if(finished || filled || !current() || !foreground() || !canUseCategory() || (!manual && (!requestedRow || !canAuto())))return false;
+      if(!manual && priorCategory && seenCategory() && priorCategory!==seenCategory())return false;
+      const forms=openForms(rows()); // include all exact matching rows to detect ambiguity, not just the clicked one
+      if(forms.length!==1)return false;
+      const form=forms[0], row=rowOf(form);
+      if(!manual && (priorOpen.has(form) || (row!==requestedRow && priorRows.has(row))))return false;
+      const users=owned(form,userSelector).filter(n=>visible(n)&&['text','search'].includes(n.type));
+      const quantities=owned(form,quantitySelector).filter(visible);
+      if(users.length!==1||quantities.length!==1||!enabled(users[0])||!enabled(quantities[0]))return false;
+      const user=users[0], qty=quantities[0];
+      if(touched.has(user) || (qty && touched.has(qty)) ||
+          (user.value.trim()&&user.value!==recipient)||(qty&&qty.value!==''&&qty.value!==qty.defaultValue&&qty.value!=='1')){
+        stop(); ocmToast('The loan form already has edits. Nothing was changed.', 'warn'); return true;
+      }
+      // Never dispatch autocomplete, blur, or native submit. Review happens in Torn.
+      user.value=recipient;
+      if(qty)qty.value='1';
+      filled={form,autocomplete:user.matches('.ac-search,.ui-autocomplete-input,[aria-autocomplete]')};
+      requestedRow=null;
+      paint();
+      return true;
+    }
+    function queue() {
+      if(finished || fillTimer!==null)return;
+      fillTimer=setTimeout(()=>{
+        fillTimer=null;
+        if(!current()){stop();return;}
+        if(!tryFill(false))paint();
+      },40);
+    }
+    const observer=new MutationObserver(records=>{
+      if(records.some(record=>!card.contains(record.target)))queue();
+    });
+    listen(document,'input',event=>{
+      if(event.isTrusted && event.target.closest?.(formSelector))touched.add(event.target);
+    },true);
+    listen(document,'click',event=>{
+      if(filled||!event.isTrusted||!current()||!foreground())return;
+      const action=event.target.closest?.(actionSelector);
+      if(!action || action.closest(formSelector) || !enabled(action))return;
+      const row=rowOf(action);
+      if(!row || !row.querySelector('.img-wrap[data-itemid], [data-role="item-image"][data-itemid]') &&
+          !row.matches('[data-role="armoury-item"][data-itemid],[data-role="armory-item"][data-itemid]'))return;
+      if(action.dataset.role!=='loan' || !isFreeExact(row) || !canUseCategory()){stop();return;}
+      requestedRow=row; priorRows=new Set(rows()); priorOpen=new Set(openForms([...priorRows])); priorCategory=seenCategory(); queue();
+    },true);
+    listen(window,'hashchange',()=>{
+      if(!current() || (requestedRow && (!canUseCategory() || (priorCategory && seenCategory() && priorCategory!==seenCategory()))))stop();
+      else queue();
+    });
+    listen(window,'pagehide',stop);
+    listen(document,'visibilitychange',()=>{if(!foreground()&&requestedRow)stop();else queue();});
+    function applyPda(state) {
+      if(typeof state?.isActiveTab!=='boolean'||typeof state?.isWebViewVisible!=='boolean')return false;
+      clearTimeout(bridgeTimer);
+      bridge=state.isActiveTab&&state.isWebViewVisible ? 'active' : 'inactive';
+      if(bridge==='inactive'&&requestedRow)stop();else queue();
+      return true;
+    }
+    listen(window,'tornpda:tabState',event=>applyPda(event.detail));
+    if(bridge==='pending'){
+      function settle(state) {
+        if(finished||bridge!=='pending')return;
+        if(!applyPda(state)){bridge='unknown';queue();}
+      }
+      bridgeTimer=setTimeout(()=>settle(null),750);
+      Promise.resolve().then(()=>window.PDA_getTabState()).then(settle,()=>settle(null));
+    }
+    observer.observe(document.body,{subtree:true,childList:true,attributes:true,
+      attributeFilter:['class','hidden','inert','aria-hidden','aria-selected','style','disabled','aria-disabled','readonly']});
+    deadline=setTimeout(()=>{stop();if(current()&&foreground())ocmToast('Loan guide expired. Start again from OC Suite; nothing was loaned.', 'warn');},120000);
+    _cancelMobileLoan=stop;
+    paint();
+  }
+
   function initLoanAutofill() {
-    if (!location.href.includes('factions.php')) return;
-    if (!location.hash.includes('tab=armoury')) return;
+    const route = armouryLoanRoute();
+    if (!route) return;
+    if (mobileLoanView()) {
+      const mobile = takeMobileLoanIntent();
+      if (mobile) {
+        const generation = ++_loanAutofillGeneration;
+        prepareMobileLoan(mobile, generation, () => armouryLoanRoute() === route);
+        return;
+      }
+    }
     const intent = takeLoanIntent();
     if (!intent) return;
     const generation = ++_loanAutofillGeneration;
+    const sameRoute = () => armouryLoanRoute() === route;
     if (!/^\d+$/.test(String(intent.itemId)) || !/^\d+$/.test(String(intent.uid))) { ocmToast('Invalid item or member ID. Select the loan again.', 'warn'); return; }
     const retrieving = intent.mode === 'retrieve';
+    if (!retrieving && mobileLoanView()) return; // ignore old cross-tab GM Give drafts on mobile
 
     // Torn paginates the armory item list (50/page, real numbered pages —
     // confirmed live: Construction Helmet sat on page 2 while this only ever
@@ -9964,7 +10624,7 @@ function initOcMobileUi(root) {
 
     const tick = setInterval(() => {
       if (generation !== _loanAutofillGeneration) { clearInterval(tick); return; }
-      if (!location.hash.includes('tab=armoury') || Date.now() >= searchDeadline) {
+      if (!sameRoute() || Date.now() >= searchDeadline) {
         clearInterval(tick); ocmToast('Armory search stopped. Select the loan again when ready.', 'warn'); return;
       }
       const cat = ensureCategory();
@@ -10031,6 +10691,7 @@ function initOcMobileUi(root) {
         setTimeout(() => { row.style.outline = ''; }, 6000);
       } catch (_) {}
 
+      if (generation !== _loanAutofillGeneration || !sameRoute()) return;
       if (retrieving) {
         const rBtn = row.querySelector('a[data-role="retrieve"]');
         if (!rBtn || rBtn.getAttribute('aria-disabled') === 'true' || rBtn.classList.contains('disabled')) {
@@ -10053,7 +10714,7 @@ function initOcMobileUi(root) {
       const formDeadline = Date.now() + 5000;
       const fillTick = setInterval(() => {
         if (generation !== _loanAutofillGeneration) { clearInterval(fillTick); return; }
-        if (!row.isConnected || activeArmourySub() !== wantSub || !location.hash.includes('tab=armoury')) { clearInterval(fillTick); return; }
+        if (!sameRoute() || !row.isConnected || activeArmourySub() !== wantSub) { clearInterval(fillTick); return; }
         const cont = row.querySelector('.loan-cont');
         const userInput = cont?.querySelector('input.ac-search[name="user"]');
         if (!cont || !userInput) {
@@ -10065,7 +10726,12 @@ function initOcMobileUi(root) {
         }
         clearInterval(fillTick);
         const qty = String(intent.qty || 1);
-        cont.querySelectorAll('input.quantity').forEach(q => setNativeValue(q, qty));
+        const ownsFill = () => generation === _loanAutofillGeneration && row.isConnected && sameRoute() && activeArmourySub() === wantSub;
+        for (const q of cont.querySelectorAll('input.quantity')) {
+          if (!ownsFill()) return;
+          setNativeValue(q, qty);
+        }
+        if (!ownsFill() || !userInput.isConnected) return;
         setNativeValue(userInput, `${intent.memberName} [${intent.uid}]`);
         ocmToast(`Loan prefilled: ${intent.itemName} → ${intent.memberName}. Check it, then hit LOAN.`, 'ok');
       }, 150);
@@ -10215,12 +10881,6 @@ function initOcMobileUi(root) {
   function loadOcArchive() {
     try { return JSON.parse(OCBulkStore.getRaw(GMK.OC_ARCHIVE, '{}')) || {}; } catch (_) { return {}; }
   }
-  function saveOcArchive(arc) {
-    try { OCBulkStore.setRaw(GMK.OC_ARCHIVE, JSON.stringify(arc)); } catch (e) {
-      ocmToast('Archive too large to save: ' + e.message, 'warn');
-    }
-  }
-
   /** Trim a crime to just what the dashboard uses — the raw payload is far too big to keep. */
   function slimCrime(oc) {
     const slots = Array.isArray(oc.slots) ? oc.slots : Object.values(oc.slots || {});
@@ -10257,10 +10917,11 @@ function initOcMobileUi(root) {
    * that budget, so this deliberately paces itself rather than racing. A faction with
    * two years of OCs is a couple of minutes of fetching — once, ever.
    */
-  async function backfillOcHistory(apiKey, onProgress) {
+  const OC_HISTORY_FLOOR = 1738368000; // Feb 2025: OC 2.0 launch.
+  async function backfillOcHistory(apiKey, onProgress, ownsRun) {
     const arc = loadOcArchive();
-    const WINDOW = 30 * 86400;          // 30 days per request
-    const FLOOR  = 1738368000;          // Feb 2025 — OC 2.0 didn't exist before this
+    const WINDOW = 30 * 86400;          // 30 days per window
+    const FLOOR  = OC_HISTORY_FLOOR;          // Feb 2025 — OC 2.0 didn't exist before this
     const PACE   = 900;                 // ms between calls; ~66/min, well under the limit
 
     const RETRIES = 4;
@@ -10272,38 +10933,103 @@ function initOcMobileUi(root) {
     while (to > FLOOR && emptyStreak < 3) {
       const from = Math.max(FLOOR, to - WINDOW);
 
-      // RETRY the window rather than skipping it. Skipping on a transient failure
-      // (a rate limit, a blip) silently drops every OC in that month and leaves a
-      // permanent hole in the history that nothing would ever tell you about.
-      let batch = null, lastErr = null;
-      for (let attempt = 1; attempt <= RETRIES && batch === null; attempt++) {
+      // Finish each date window before merging it. Failed later pages must
+      // not make a partial month look complete or overwrite its saved rows.
+      const endpoint = new URL(API_BASE + '/faction/crimes');
+      const PAGE_SIZE = 100, PAGE_CAP = 100;
+      const range = { from, to };
+      const byId = new Map(), seen = new Set();
+      let query = { ...range, offset: 0 }, lastErr = null;
+      while (query && !lastErr) {
+        const pageKey = q => [q.from, q.to, q.offset].join(':');
+        seen.add(pageKey(query));
+        const params = new URLSearchParams({
+          cat: 'completed', filters: 'executed_at', sort: 'DESC',
+          limit: PAGE_SIZE, from: query.from, to: query.to,
+        });
+        if (query.offset) params.set('offset', query.offset);
+        let page = null, next = null, pageError = null;
+        for (let attempt = 1; attempt <= RETRIES && page === null; attempt++) {
+          if (!ownsRun()) return;
+          calls++;
+          try {
+            const res = await apiFetch('/faction/crimes?' + params, apiKey);
+            if (!ownsRun()) return;
+            const raw = res?.crimes;
+            if (!raw || typeof raw !== 'object') throw new Error('Invalid completed-crime history response.');
+            const crimes = Array.isArray(raw) ? raw : Object.values(raw);
+            page = crimes.map(oc => {
+              const id = oc?.id;
+              if ((typeof id !== 'number' && (typeof id !== 'string' || !/^\d+$/.test(id))) ||
+                  !Number.isSafeInteger(Number(id)) || Number(id) < 1) throw new Error('Invalid completed-crime history row.');
+              return slimCrime(oc);
+            });
+            next = res?._metadata?.links?.next;
+            if (next === undefined && ((res && '_metadata' in res) || crimes.length >= PAGE_SIZE)) {
+              throw new Error('Completed-crime history page is missing pagination details.');
+            }
+          } catch (e) {
+            if (!ownsRun()) return;
+            page = null;
+            pageError = e;
+            onProgress?.({ done: false, error: e.message + ' (retry ' + attempt + '/' + RETRIES + ')', added, calls });
+            if (attempt < RETRIES) await new Promise(r => setTimeout(r, PACE * attempt * 2));
+          }
+        }
+        if (page === null) {
+          lastErr = pageError;
+          break;
+        }
+        const before = byId.size;
+        for (const oc of page) {
+          const id = String(Number(oc.id));
+          if (!byId.has(id)) byId.set(id, oc);
+        }
+        if (next == null) break;
         try {
-          const res = await apiFetch(
-            `/faction/crimes?cat=completed&filter=executed_at&from=${from}&to=${to}&sort=DESC`, apiKey);
-          batch = Array.isArray(res.crimes) ? res.crimes : Object.values(res.crimes || {});
-          calls++;
-        } catch (e) {
-          lastErr = e;
-          calls++;
-          onProgress?.({ done: false, error: `${e.message} (retry ${attempt}/${RETRIES})`, added, calls });
-          await new Promise(r => setTimeout(r, PACE * attempt * 2));   // back off
+          if (typeof next !== 'string' || !next.trim() || before === byId.size || seen.size >= PAGE_CAP)
+            throw new Error('No progress');
+          const link = new URL(next, endpoint.href + '?' + params);
+          if (link.origin !== endpoint.origin || link.pathname !== endpoint.pathname || link.username || link.password)
+            throw new Error('Unexpected endpoint');
+          const readInt = (name, fallback) => {
+            const values = link.searchParams.getAll(name);
+            if (!values.length) return fallback;
+            if (values.length !== 1 || !/^\d+$/.test(values[0]) || !Number.isSafeInteger(Number(values[0])))
+              throw new Error('Invalid cursor');
+            return Number(values[0]);
+          };
+          // Rebuild the request against the fixed API endpoint. Never use a
+          // key or unrelated selector returned inside a pagination URL.
+          const cursor = {
+            from: readInt('from', query.from), to: readInt('to', query.to),
+            offset: readInt('offset', 0),
+          };
+          if (cursor.from < range.from || cursor.to > range.to || cursor.from > cursor.to ||
+              seen.has(pageKey(cursor)) ||
+              (cursor.from === query.from && cursor.to === query.to && cursor.offset <= query.offset))
+            throw new Error('Out-of-range or repeated cursor');
+          query = cursor;
+          await new Promise(r => setTimeout(r, PACE));
+        } catch (_) {
+          lastErr = new Error('Could not continue completed-crime history pagination.');
         }
       }
 
-      if (batch === null) {
-        // Genuinely couldn't fetch this window. Record the gap so it can be reported
-        // honestly, rather than pretending the history is complete.
-        gaps.push({ from, to, error: lastErr?.message });
+      if (lastErr) {
+        gaps.push({ from, to, error: lastErr.message });
+        emptyStreak = 0;
         to = from;
+        if (to > FLOOR) await new Promise(r => setTimeout(r, PACE));
         continue;
       }
+      const batch = [...byId.values()];
 
       let newHere = 0;
       for (const oc of batch) {
-        if (!oc?.id) continue;
         const key = String(oc.id);
         if (!arc[key]) newHere++;
-        arc[key] = slimCrime(oc);        // refresh even if seen: payouts can land later
+        arc[key] = oc;        // refresh even if seen: payouts can land later
       }
       added += newHere;
       emptyStreak = batch.length === 0 ? emptyStreak + 1 : 0;
@@ -10313,11 +11039,19 @@ function initOcMobileUi(root) {
       if (to > FLOOR) await new Promise(r => setTimeout(r, PACE));
     }
 
-    saveOcArchive(arc);
-    OCBulkStore.setRaw(GMK.OC_ARCHIVE_META, JSON.stringify({
-      at: Date.now(), total: Object.keys(arc).length, gaps: gaps.length,
+    if (!ownsRun()) return;
+    const total = Object.keys(arc).length;
+    onProgress?.({ saving: true });
+    const archiveSaved = await OCBulkStore.writeVerifiedRaw(GMK.OC_ARCHIVE, JSON.stringify(arc));
+    if (!ownsRun()) return;
+    if (!archiveSaved) throw new Error('Could not verify that the OC archive was saved. Refresh to check your saved records, or try Update history again.');
+    const coverageSaved = await OCBulkStore.writeVerifiedRaw(GMK.OC_ARCHIVE_META, JSON.stringify({
+      at: Date.now(), total, gaps: gaps.length,
+      ...(to > FLOOR && emptyStreak >= 3 ? { stoppedAtEmptyWindows: to } : {}),
     }));
-    onProgress?.({ done: true, added, calls, total: Object.keys(arc).length, gaps });
+    if (!ownsRun()) return;
+    if (!coverageSaved) throw new Error('OC records saved, but could not verify the coverage note. The previous note may still be shown. Use Update history to try again.');
+    onProgress?.({ done: true, added, calls, total, gaps });
     return arc;
   }
 
@@ -10327,6 +11061,10 @@ function initOcMobileUi(root) {
     const a    = document.createElement('a');
     a.href = url; a.download = filename; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function byKeptPerRun(a, b) {
+    return (b.kept / b.runs) - (a.kept / a.runs) || b.kept - a.kept;
   }
 
   function buildExportDatasets(ctx) {
@@ -10395,7 +11133,7 @@ function initOcMobileUi(root) {
       label: 'By scenario',
       note: 'Per crime type. "Kept per run" is what ranks them — a big gross with a 90% split can keep less than a small one.',
       columns: ['Scenario', 'Runs', 'Gross', 'To members', 'Item cost', 'Faction kept', 'Kept per run', 'Respect', 'Respect per run'],
-      rows: Object.values(scen).sort((a, b) => b.kept - a.kept).map(s =>
+      rows: Object.values(scen).sort(byKeptPerRun).map(s =>
         [s.name, s.runs, rawMoney(s.gross), rawMoney(s.mem), rawMoney(s.cost), rawMoney(s.kept),
          rawMoney(s.kept / s.runs), Math.round(s.respect), Math.round(s.respect / s.runs)]),
     };
@@ -10445,11 +11183,12 @@ function initOcMobileUi(root) {
     return JSON.stringify({ generated: new Date().toISOString(), data: out }, null, 2);
   }
 
-  /**
-   * Discord: fixed-width code blocks, because Discord has no tables.
-   * Discord hard-limits a message to 2000 chars, so long datasets are TRUNCATED with
-   * an honest note rather than silently cut or posted as an unreadable wall.
-   */
+  // Only these dataset columns represent Torn dollars; respect and counts stay exact.
+  const financeMoneyColumns = new Set(['Cash', 'Item value', 'Gross', 'To members', 'Per member',
+    'Item cost', 'Faction kept', 'Earned', 'Avg per OC', 'Kept per run']);
+  function isFinanceMoneyColumn(column) { return financeMoneyColumns.has(column); }
+
+  // Discord previews show up to 15 rows per dataset; CSV has the complete rows.
   function exportDiscord(sets, keys, opts = {}) {
     const money = (v) => {
       const n = Number(v) || 0;
@@ -10458,24 +11197,46 @@ function initOcMobileUi(root) {
       if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(0) + 'k';
       return String(n);
     };
-    const isMoneyCol = (c) => /gross|earned|kept|members|cost|cash|value|avg|per (member|oc|run)/i.test(c);
-    const blocks = [];
+    const maxRows = opts.maxRows || 15, limit = 1900, room = limit - 110;
+    const fence = String.fromCharCode(96).repeat(3), sections = [];
+    const tooWide = { parts: [], tooWide: true };
     for (const k of keys) {
-      const s = sets[k];
-      if (!s || !s.rows.length) continue;
-      const limit = opts.maxRows || 15;
-      const rows = s.rows.slice(0, limit);
-      const cols = s.columns;
-      const disp = rows.map(r => r.map((v, i) => isMoneyCol(cols[i]) ? money(v) : String(v ?? '')));
-      const w = cols.map((c, i) => Math.max(c.length, ...disp.map(r => (r[i] || '').length)));
-      const line = (cells) => cells.map((c, i) => (i === 0 ? String(c).padEnd(w[i]) : String(c).padStart(w[i]))).join('  ');
-      const body = [line(cols), w.map(n => '─'.repeat(n)).join('  '), ...disp.map(line)].join('\n');
-      let block = `**${s.label}**\n\`\`\`\n${body}\n\`\`\``;
-      if (s.rows.length > limit) block += `\n_…${s.rows.length - limit} more rows — use CSV for the full set._`;
-      blocks.push(block);
+      const data = sets[k];
+      if (!data || !data.rows.length) continue;
+      const cols = data.columns, rows = data.rows.slice(0, maxRows);
+      const display = rows.map(row => row.map((value, i) => isFinanceMoneyColumn(cols[i]) ? money(value) : String(value ?? '').replace(/[\r\n]/g, ' ')));
+      if (display.some(row => row.some(cell => cell.includes(fence)))) return tooWide;
+      const widths = cols.map((c, i) => Math.max(c.length, ...display.map(row => (row[i] || '').length)));
+      const line = cells => cells.map((c, i) => (i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i]))).join('  ');
+      const header = line(cols) + '\n' + widths.map(n => '-'.repeat(n)).join('  ');
+      const omitted = data.rows.length - rows.length;
+      const tail = omitted > 0 ? '\n' + omitted + (omitted === 1 ? ' more row' : ' more rows') + ' - use CSV for the full set.' : '';
+      const block = (body, last) => '**' + data.label + '**\n' + fence + '\n' + header + '\n' + body.join('\n') + '\n' + fence + (last ? tail : '');
+      let batch = [];
+      for (let i = 0; i < display.length; i++) {
+        const row = line(display[i]), last = i === display.length - 1;
+        if (batch.length && block([...batch, row], last).length > room) {
+          sections.push(block(batch, false));batch = [];
+        }
+        if (block([row], last).length > room) return tooWide;
+        batch.push(row);
+      }
+      sections.push(block(batch, true));
     }
-    return blocks.join('\n\n');
+    const pages = [];
+    let current = '';
+    for (const section of sections) {
+      const next = current ? current + '\n\n' + section : section;
+      if (next.length > room) { pages.push(current); current = section; }
+      else current = next;
+    }
+    if (current) pages.push(current);
+    const warning = opts.mixedHistory ? 'Mixed-history review: some local records may belong to another faction.\n\n' : '';
+    const parts = pages.map((body, i) => (pages.length > 1 ? 'OC finance preview - part ' + (i + 1) + '/' + pages.length + '\n\n' : '') + warning + body);
+    return parts.some(p => p.length > limit) ? tooWide : { parts, tooWide: false };
   }
+
+  let financeDiscordWriteInProgress = false;
 
   /**
    * HTML report — a standalone page with charts, openable in a browser and shareable.
@@ -10493,7 +11254,6 @@ function initOcMobileUi(root) {
       return s;
     };
     const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-    const isMoneyCol = (c) => /gross|earned|kept|members|cost|cash|value|avg|per (member|oc|run)/i.test(c);
 
     // Bar chart: faction kept vs paid to members, per period. Two series, so you can
     // see at a glance whether the faction is actually retaining anything.
@@ -10530,9 +11290,9 @@ function initOcMobileUi(root) {
           <thead><tr>${s.columns.map((c, i) => `<th${i ? ' class="num"' : ''}>${esc(c)}</th>`).join('')}</tr></thead>
           <tbody>${s.rows.map(r => `<tr>${r.map((v, i) => {
             if (i === 0) return `<td>${esc(v)}</td>`;
-            const cls = isMoneyCol(s.columns[i]) ? 'num money' : 'num';
-            const val = isMoneyCol(s.columns[i]) ? money(v) : esc(v);
-            const neg = isMoneyCol(s.columns[i]) && Number(v) < 0 ? ' neg' : '';
+            const cls = isFinanceMoneyColumn(s.columns[i]) ? 'num money' : 'num';
+            const val = isFinanceMoneyColumn(s.columns[i]) ? money(v) : esc(v);
+            const neg = isFinanceMoneyColumn(s.columns[i]) && Number(v) < 0 ? ' neg' : '';
             return `<td class="${cls}${neg}">${val}</td>`;
           }).join('')}</tr>`).join('')}</tbody>
         </table>
@@ -10540,8 +11300,9 @@ function initOcMobileUi(root) {
     }).join('');
 
     const k = meta.kpis || {};
+    const heading = meta.mixedHistory ? "Mixed-history review" : (meta.faction || "Faction");
     return `<!DOCTYPE html><html><head><meta charset="utf-8">
-<title>${esc(meta.faction || 'Faction')} — OC Report</title>
+<title>${esc(heading)} — OC Report</title>
 <style>
   body { background:#141414; color:#d0d0d0; font-family:-apple-system,Segoe UI,Roboto,sans-serif; margin:0; padding:28px; }
   h1 { font-size:20px; margin:0 0 4px; color:#e0e0e0; }
@@ -10557,6 +11318,8 @@ function initOcMobileUi(root) {
   td.money { color:#7cba5c; font-weight:600; }
   td.money.neg { color:#d75f5f; }
   tbody tr:hover td { background:#232323; }
+  .scope { margin:0 0 16px; padding:10px 12px; line-height:1.5; color:#d0d0d0; border:1px solid #555; border-radius:6px; }
+  .scope.mixed { color:#ffcf84; border-color:#a77436; }
   .kpis { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
   .kpi { flex:1; min-width:150px; background:#1e1e1e; border:1px solid #2e2e2e; border-radius:8px; padding:12px 14px; }
   .kpi .l { font-size:9px; text-transform:uppercase; letter-spacing:.06em; color:#8a8a99; }
@@ -10565,8 +11328,9 @@ function initOcMobileUi(root) {
   .sw { display:inline-block; width:9px; height:9px; border-radius:2px; vertical-align:middle; margin-right:4px; }
   footer { color:#848494; font-size:10px; margin-top:20px; }
 </style></head><body>
-<h1>${esc(meta.faction || 'Faction')} — Organised Crime Report</h1>
+<h1>${esc(heading)} — Organised Crime Report</h1>
 <div class="sub">Generated ${new Date().toLocaleString()} · ${esc(meta.range || 'all tracked OCs')}</div>
+${meta.scope ? `<p class="scope${meta.mixedHistory ? ' mixed' : ''}">${esc(meta.scope)}</p>` : ''}
 <div class="kpis">
   <div class="kpi"><div class="l">Gross produced</div><div class="v" style="color:#e0e0e0">${money(k.gross)}</div></div>
   <div class="kpi"><div class="l">Paid to members</div><div class="v" style="color:#59a5d8">${money(k.toMembers)}</div></div>
@@ -10583,6 +11347,8 @@ ${tables}
   // view can call analyseOcItems() without re-fetching.
   let _armDataCache = null;
   let _financeBackfill = false;
+  let financeBackfillNotice = '';
+  let financeArchiveOptIn = null;
   const _financePages = { ocs: 0, paid: 0, unpaid: 0 };
   function financePage(rows, key) {
     const mobilePageSize = ocIsPhoneLayout() ? 10 : 50;
@@ -10596,7 +11362,7 @@ ${tables}
         <button type="button" data-fin-page="${key}" data-step="1" ${page >= pages - 1 ? 'disabled' : ''} style="min-height:44px">Next</button></div>`,
     };
   }
-  function renderFinanceSection(crimes, armory = {}, itemNames = {}, itemValues = {}, loanedOut = [], memberNames = {}, itemTypes = {}) {
+  function renderFinanceSection(crimes, armory = {}, itemNames = {}, itemValues = {}, loanedOut = [], memberNames = {}, itemTypes = {}, trackedScope = null) {
     const _ocViewState = captureOcViewState(document.getElementById('ocm-root'));
     try {
     // v3.17 split the old single #ocm-finance pane into separate Money and People
@@ -10605,20 +11371,22 @@ ${tables}
     // every Money sub-tab and People > Loans/Item Status.
     if (!document.getElementById('ocm-money-summary')) return;
 
-    // ── Merge the backfilled history in.
-    // The live API only returns the ~100 most recent OCs. Anything archived by the
-    // backfill is layered UNDERNEATH the live data — live wins on conflict, since a
-    // payout may have landed since the archive row was written. Everything downstream
-    // (per-OC ledger, payouts, member earnings, weekly buckets, exports, success rate)
-    // then transparently covers the full history instead of the last ~100.
+    // Older crime pages have no per-page faction identity. Show them only by explicit choice.
+    const liveCrimes = crimes;
+    const archiveOrigin = {liveCrimes, revision: ocTornKeyRevision};
+    if (financeArchiveOptIn && (financeArchiveOptIn.liveCrimes !== liveCrimes || financeArchiveOptIn.revision !== archiveOrigin.revision)) financeArchiveOptIn = null;
     const archived = loadOcArchive();
-    if (Object.keys(archived).length) {
+    const archiveTotal = Object.keys(archived).length;
+    const viewMode = financeArchiveOptIn && archiveTotal ? 'archive' : GM_getValue(GMK.PROFIT_VIEW, 'window') === 'tracked' ? 'tracked' : 'window';
+    if (viewMode === 'archive') {
       const merged = {};
-      for (const [id, oc] of Object.entries(archived)) merged[id] = oc;
-      for (const [id, oc] of Object.entries(crimes)) merged[id] = oc;   // live overrides
+      for (const [id, oc] of Object.entries(archived)) merged[String(oc?.id ?? id)] = oc;
+      for (const [id, oc] of Object.entries(liveCrimes)) merged[String(oc?.id ?? id)] = oc; // live overrides by crime ID
       crimes = merged;
     }
-    _armDataCache = { crimes, armory, itemNames, itemValues, memberNames, itemTypes };
+    const inventoryVerified = trackedScope?.inventoryVerified === true;
+    const currentLoanInputs = inventoryVerified && trackedScope?.owner === _ocmRefreshOwner && trackedScope?.revision === ocTornKeyRevision && _armDataCache?.loanOwner !== trackedScope.owner;
+    if (currentLoanInputs) _armDataCache = { crimes: liveCrimes, armory, itemNames, itemValues, memberNames, itemTypes, loanOwner: trackedScope.owner, loanRevision: trackedScope.revision, loanViewer: personalInventoryId(trackedScope.viewerId) };
     // Query root for the event wiring below. The rendered blocks now live in several
     // containers (Money panes + People panes), so scope to the dashboard root.
     const el = document.getElementById('ocm-root') || document;
@@ -10638,7 +11406,6 @@ ${tables}
     const itemName = id => itemNames[String(id)] || `Item #${id}`;
 
     // ═══════════════ PROFIT SIDE ═══════════════
-    const viewMode = GM_getValue(GMK.PROFIT_VIEW, 'window');
     let sinceTs = Number(GM_getValue(GMK.PROFIT_SINCE, -1));
     if (sinceTs === -1) { sinceTs = Math.floor(Date.now() / 1000); GM_setValue(GMK.PROFIT_SINCE, sinceTs); }
     sinceTs = sinceTs || 0;
@@ -10681,10 +11448,10 @@ ${tables}
       return live ? participantsOf(live) : {};
     };
 
-    let records = [];
+    let records = [], trackedLedger = null;
     if (viewMode === 'tracked') {
-      const ledger = loadProfitLedger();
-      records = Object.entries(ledger).map(([id, r]) => ({ id, ...r }));
+      trackedLedger = loadTrackedProfitLedger(trackedScope);
+      records = Object.entries(trackedLedger || {}).filter(([, row]) => row && typeof row === "object").map(([id, r]) => ({ ...r, id }));
     } else {
       for (const oc of Object.values(crimes)) {
         if (!oc || normOcStatus(oc.status) !== 'successful' || !oc.rewards) continue;
@@ -10701,26 +11468,6 @@ ${tables}
         records.push({ id: String(oc.id ?? ''), name: oc.name || 'Unknown', status: oc.status ?? null, difficulty: oc.difficulty ?? null, money: Number(rewards.money) || 0, itemValue, respect: Number(rewards.respect) || 0, executedAt: oc.executed_at ?? null, items, cost, costItems, participants: participantsOf(oc), payout: readNativePayout(oc) });
       }
     }
-    // Observed payout per scenario, from our OWN completed runs (cash + item value
-    // priced at market). This is what lets the 💰 estimate show real money for
-    // scenarios the wiki only describes as an "item reward" — an item payout IS a
-    // payout, it just has to be priced. Built from the UNFILTERED record set: the
-    // profit view's date window is a display preference and shouldn't shrink the
-    // sample behind the estimate.
-    _ocPayoutObserved = {};
-    for (const r of records) {
-      const k = ocLookupKey(r.name);
-      if (!k) continue;
-      const total = (Number(r.money) || 0) + (Number(r.itemValue) || 0);
-      if (total <= 0) continue;                    // nothing priced — don't count it
-      const e = _ocPayoutObserved[k] || (_ocPayoutObserved[k] = { min: Infinity, max: 0, sum: 0, n: 0 });
-      e.min = Math.min(e.min, total);
-      e.max = Math.max(e.max, total);
-      e.sum += total;
-      e.n   += 1;
-    }
-    for (const e of Object.values(_ocPayoutObserved)) e.avg = Math.round(e.sum / e.n);
-
     const allCount = records.length;
     if (sinceTs > 0) records = records.filter(r => (r.executedAt || 0) >= sinceTs);
 
@@ -10864,7 +11611,7 @@ ${tables}
     }))).sort((a, b) => b.value - a.value);
 
     // Hand the computed loan worklist + retrievables to the Armoury → Loans view.
-    if (_armDataCache) {
+    if (currentLoanInputs && _armDataCache) {
       _armDataCache.loans = loans;
       // Availability evidence belongs to the suite row only, not the native loan snapshot.
       _armDataCache.returnable = returnable.map(row => memberRows[row.uid].alternateAvailabilityUnknown
@@ -10874,30 +11621,39 @@ ${tables}
     // Also persist a small snapshot to GM storage so the list can show on Torn's
     // OWN native armory page even when it's opened directly, without the Crimes
     // tab (where this is computed) ever having been open this page load.
-    try {
-      GM_setValue(GMK.LOAN_SNAPSHOT, JSON.stringify({
-        loans, returnable, itemTypes: _armDataCache?.itemTypes || {}, ts: Math.floor(Date.now() / 1000),
-      }));
-    } catch (_) {}
+    if (currentLoanInputs) {
+      saveLoanWorklist({ version: 1, factionId: trackedScope.id, loans, returnable, itemTypes, ts: Math.floor(Date.now() / 1000) });
+      if (document.getElementById('ocm-native-loans')) mountNativeLoanList();
+    }
 
     // ═══════════════ CONTROLS ═══════════════
     const sinceDateStr = sinceTs > 0 ? new Date(sinceTs * 1000).toISOString().slice(0, 10) : '';
+    const hasUnverifiedHistory = viewMode === 'archive';
+    const legacyTracked = viewMode === "tracked" ? readProfitLedger(GMK.PROFIT_LEDGER) : null;
+    const legacyCount = legacyTracked ? Object.keys(legacyTracked).length : 0;
+    const trackedNotice = viewMode !== "tracked" ? "" : [
+      !trackedScope?.id ? "Faction identity was not verified by this refresh. No tracked records shown or saved. Try Refresh, or use the API window."
+        : trackedLedger === null ? "Tracked records could not be read on this device. No changes were saved. Try Refresh, or use the API window." : "",
+      legacyCount ? legacyCount + " earlier tracked record" + (legacyCount === 1 ? " is" : "s are") + " retained without a faction label and not included in these totals. Use Torn to verify older records." : "",
+    ].filter(Boolean).join(" ");
     const controls = `
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px;padding:8px 10px;background:var(--ocm-bg);border:1px solid var(--ocm-border-soft);border-radius:6px">
-        <div style="display:flex;gap:4px;align-items:center">
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
           <span style="font-size:10px;color:var(--ocm-text-muted);text-transform:uppercase;letter-spacing:.5px">Profit view</span>
           <button class="ocm-profit-view-btn" data-view="window" style="font-size:11px;padding:3px 9px;border-radius:4px;cursor:pointer;border:1px solid ${viewMode==='window'?'var(--ocm-link)':'#3a3018'};background:${viewMode==='window'?'#14181e':'#1c1810'};color:${viewMode==='window'?'var(--ocm-link)':'#99a'}">API window</button>
-          <button class="ocm-profit-view-btn" data-view="tracked" style="font-size:11px;padding:3px 9px;border-radius:4px;cursor:pointer;border:1px solid ${viewMode==='tracked'?'var(--ocm-link)':'#3a3018'};background:${viewMode==='tracked'?'#14181e':'#1c1810'};color:${viewMode==='tracked'?'var(--ocm-link)':'#99a'}">All-time (tracked)</button>
+          <button class="ocm-profit-view-btn" data-view="tracked" style="font-size:11px;padding:3px 9px;border-radius:4px;cursor:pointer;border:1px solid ${viewMode==='tracked'?'var(--ocm-link)':'#3a3018'};background:${viewMode==='tracked'?'#14181e':'#1c1810'};color:${viewMode==='tracked'?'var(--ocm-link)':'#99a'}">Tracked records</button>
+          ${archiveTotal ? `<button type="button" class="ocm-profit-view-btn" data-view="archive" aria-pressed="${hasUnverifiedHistory}" style="font-size:11px;padding:3px 9px;border-radius:4px;border:1px solid ${hasUnverifiedHistory?'var(--ocm-link)':'#3a3018'}">Include saved history (${archiveTotal})</button>` : ''}
         </div>
         <div style="display:flex;gap:5px;align-items:center;margin-left:auto">
           <span style="font-size:10px;color:var(--ocm-text-muted);text-transform:uppercase;letter-spacing:.5px">Profit since</span>
           <input type="date" id="ocm-profit-since" value="${sinceDateStr}" style="background:#1c1810;border:1px solid #3a3018;border-radius:4px;color:var(--ocm-text);padding:3px 6px;font-size:11px" />
           <button id="ocm-profit-since-clear" style="font-size:11px;padding:3px 8px;border-radius:4px;cursor:pointer;border:1px solid #3a3018;background:#1c1810;color:var(--ocm-text-dim)">All dates</button>
         </div>
-      </div>`;
+      </div>
+      ${hasUnverifiedHistory ? '<p id="ocm-profit-provenance" role="status" style="margin:0 0 10px;color:var(--ocm-cpr-warn);font-size:12px">This review includes older local records without a faction label. They may belong to another faction. Verify them in Torn before using these totals or sharing exports.</p>' : trackedNotice ? '<p id="ocm-profit-provenance" role="status" style="margin:0 0 10px;color:var(--ocm-cpr-warn);font-size:12px">' + esc(trackedNotice) + '</p>' : archiveTotal ? '<p id="ocm-profit-provenance" role="status" style="margin:0 0 10px;color:var(--ocm-text-muted);font-size:12px">Saved archive (' + archiveTotal + (archiveTotal === 1 ? ' record' : ' records') + ') is excluded. Matching API results are still shown. Choose Include saved history to review unverified records.</p>' : ''}`;
     const viewNote = viewMode === 'tracked'
-      ? `Tracked total accumulates every completed OC this script has seen since you started running v3.5.1+ (survives past the API's ~100-OC cap). ${allCount} OC${allCount!==1?'s':''} recorded${sinceTs>0?` · ${ocCount} after cutoff`:''}.`
-      : `Live API window — the ~100 most recent completed OCs Torn returns. Includes OCs run before you took over the faction.${sinceTs>0?` Showing ${ocCount} of ${allCount} after cutoff.`:''}`;
+      ? `Saved records for this faction on this device; not a verified all-time total. ${allCount} OC${allCount!==1?'s':''} recorded.${sinceTs>0?` ${ocCount} after cutoff.`:''}`
+      : `${hasUnverifiedHistory?'Recent API results plus unverified local history.':'Recent API results only (roughly 100 OCs).'}${sinceTs>0?` Showing ${ocCount} of ${allCount} after cutoff.`:''}`;
 
     // ═══════════════ SUB-PANES ═══════════════
     const rollupTable = (obj, title) => {
@@ -11144,7 +11900,8 @@ ${tables}
           <td class="td-right" style="color:var(--ocm-text-dim)">${fmtMoney(r.unit)}</td>
           <td class="td-right" style="color:var(--ocm-cpr-warn);font-weight:bold">${fmtMoney(r.total)}</td>
         </tr>`).join('')}</tbody></table>`;
-    const itemsPane = itemsKpis + trackerTable + costTable + recvTable
+    const itemsPane = (inventoryVerified ? itemsKpis + trackerTable
+      : '<p role="status">' + inventoryUnavailable + '</p>') + costTable + recvTable
       + '<div style="font-size:10px;color:var(--ocm-text-muted);margin-top:12px;line-height:1.5">Item values are current market estimates. The tracker reflects items needed by active OCs right now; Consumed/Received reflect your profit view above.</div>';
 
     // Loans and retrievable-item calculation lives above because Armoury ? Loans
@@ -11464,13 +12221,13 @@ ${tables}
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
           ${kpiTile('Paid to members', fmtMoney(totalToMembers), `across ${paidOnly.length} paid OC${paidOnly.length === 1 ? '' : 's'}`, 'var(--ocm-cpr-good)')}
           ${kpiTile('Members paid', list.length, list[0] ? `top: ${esc(list[0].name)}` : '—', 'var(--ocm-link)')}
-          ${kpiTile('Average each', fmtMoney(list.length ? totalToMembers / list.length : 0), 'per member, all time', 'var(--ocm-text)')}
+          ${kpiTile('Average each', fmtMoney(list.length ? totalToMembers / list.length : 0), 'per member in these payouts', 'var(--ocm-text)')}
           ${kpiTile('Respect earned', Math.round(list.reduce((s, m) => s + m.respect, 0)).toLocaleString(), 'shared across crews', 'var(--ocm-text-dim)')}
         </div>
         <div class="ocm-section-title">👤 Member Earnings (${list.length})</div>
         <div style="font-size:11px;color:var(--ocm-text-muted);margin-bottom:8px;line-height:1.6">
           What each member actually <b>received</b>: the OC's cash × the split % recorded at payout, divided equally among that crew.
-          Only OCs Torn records as PAID count — pending ones aren't money anyone has. Click a row for the crimes it came from.</div>
+          Only paid OCs in this view count. Tracked records may not cover the complete faction history. See OC ledger for history coverage. Click a member to see their crimes.</div>
         ${list.length === 0 ? '<div style="color:var(--ocm-text-faint);font-size:12px;padding:8px 2px">No paid OCs with a known crew yet.</div>' : `
         <table class="ocm-pay-table">
           <thead><tr>
@@ -11513,7 +12270,7 @@ ${tables}
         const m = wasPaid(r) ? memberCutOf(r) : 0;
         s.runs++; s.gross += g; s.toMembers += m; s.cost += (r.cost || 0); s.kept += g - m - (r.cost || 0);
       }
-      const scen = Object.values(byScen).sort((a, b) => b.kept - a.kept);
+      const scen = Object.values(byScen).sort(byKeptPerRun);
 
       factionEarnPane = `
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
@@ -11558,8 +12315,15 @@ ${tables}
       const dlEl = document.getElementById('ocm-downloads');
       if (dlEl) {
         const sets = buildExportDatasets({ perOc, weekly, monthly, memberCutOf, factionCutOf, splitOf });
+        const mixedHistory = viewMode === 'archive';
+        const exportScope = mixedHistory
+          ? 'Recent Torn API results plus unverified local history. Older saved records may belong to another faction. Verify in Torn before sharing or using these totals for payouts.'
+          : viewMode === 'tracked'
+            ? 'Tracked records saved on this device, not a verified all-time total.' + (trackedNotice ? ' ' + trackedNotice : '')
+            : 'Recent Torn API window only; not an all-time total.';
+        const exportRange = perOc.length + (perOc.length === 1 ? ' OC' : ' OCs') + (sinceDateStr ? ' since ' + sinceDateStr + ' UTC' : ' within the selected source');
         const DATASETS = [
-          ['ocs',       'OCs ran (per-crime ledger)', 'Every completed OC: rewards, costs, split, both cuts.'],
+          ['ocs',       'OCs ran (per-crime ledger)', 'Included completed OCs: rewards, costs, split, both cuts.'],
           ['members',   'Member earnings',            'What each member received, plus their respect share.'],
           ['weekly',    'Weekly summary',             'OCs per week, members vs faction, respect.'],
           ['monthly',   'Monthly summary',            'The same, by month.'],
@@ -11569,7 +12333,7 @@ ${tables}
         const FORMATS = [
           ['html',    '📊 HTML report', 'A standalone page with a chart. Opens in any browser, works offline.'],
           ['csv',     '📄 CSV',         'For Excel / Sheets. Raw numbers so you can do maths on them.'],
-          ['discord', '💬 Discord',     'Fixed-width code blocks, copied to your clipboard, ready to paste.'],
+          ['discord', '💬 Discord',     'Copy a Discord-ready preview, up to 15 rows per dataset. Use CSV for all rows.'],
           ['json',    '{ } JSON',       'For feeding another script or a bot.'],
         ];
 
@@ -11578,6 +12342,7 @@ ${tables}
           <div style="font-size:11px;color:var(--ocm-text-muted);margin-bottom:12px;line-height:1.6">
             Pick what you want and how you want it. Every export uses the same honest split:
             <b>to members</b> = cash × the payout %; <b>faction kept</b> = everything else, minus the materials burned.</div>
+          <p id="ocm-export-scope" style="margin:0 0 12px;font-size:12px;line-height:1.5;color:${mixedHistory ? 'var(--ocm-cpr-warn)' : 'var(--ocm-text-muted)'}">${esc(exportRange)}. ${esc(exportScope)}${mixedHistory ? ' HTML and Discord previews carry this warning; CSV and JSON contain data only.' : ''}</p>
           <div class="ocm-exp-grid">
             <div>
               <div class="ocm-exp-h">1 · What to include</div>
@@ -11595,11 +12360,21 @@ ${tables}
                   <span><b>${label}</b><small>${desc}</small></span>
                 </label>`).join('')}
               <button id="ocm-exp-go" class="ocm-join-btn" style="width:100%;padding:8px;margin-top:8px">Generate ▸</button>
-              <div id="ocm-exp-status" style="font-size:11px;margin-top:8px;min-height:16px;line-height:1.5"></div>
+              <label id="ocm-exp-discord-part-wrap" class="ocm-exp-opt" hidden style="display:none">Discord message <select id="ocm-exp-discord-part" aria-describedby="ocm-exp-status"></select></label>
+              <div id="ocm-exp-status" role="status" style="font-size:11px;margin-top:8px;min-height:16px;line-height:1.5"></div>
             </div>
           </div>`;
 
         const statusEl = dlEl.querySelector('#ocm-exp-status');
+        const partWrap = dlEl.querySelector('#ocm-exp-discord-part-wrap');
+        const partSelect = dlEl.querySelector('#ocm-exp-discord-part');
+        let discordRevision = 0;
+        dlEl.querySelector('.ocm-exp-grid').addEventListener('change', event => {
+          // A rerender replaces this builder. Ignore listeners belonging to an old builder.
+          if (!statusEl.isConnected || !event.target.matches('.ocm-exp-ds,.ocm-exp-fmt,#ocm-exp-discord-part')) return;
+          discordRevision++;statusEl.textContent = '';
+          if (event.target !== partSelect) { partWrap.hidden = true;partWrap.style.display = 'none';partSelect.replaceChildren(); }
+        });
         dlEl.querySelector('#ocm-exp-go')?.addEventListener('click', () => {
           const keys = [...dlEl.querySelectorAll('.ocm-exp-ds:checked')].map(c => c.value);
           const fmt  = dlEl.querySelector('.ocm-exp-fmt:checked')?.value || 'csv';
@@ -11624,17 +12399,34 @@ ${tables}
               };
               kpis.kept = kpis.gross - kpis.toMembers - done.reduce((s, r) => s + (r.cost || 0), 0);
               triggerDownload(`${fname}.html`,
-                exportHTML(sets, keys, { faction: OCM_FACTION_NAME || 'Faction', range: `${perOc.length} tracked OCs`, kpis, weekly }),
+                exportHTML(sets, keys, { faction: OCM_FACTION_NAME || 'Faction', range: exportRange, scope: exportScope, mixedHistory, kpis, weekly }),
                 'text/html');
               ok(`Downloaded ${fname}.html — open it in a browser.`);
             } else if (fmt === 'discord') {
-              const text = exportDiscord(sets, keys, { maxRows: 15 });
-              navigator.clipboard.writeText(text).then(() => {
-                statusEl.innerHTML = `<span style="color:var(--ocm-cpr-good)">✓ Copied ${text.length} chars — paste into Discord.</span>`
-                  + (text.length > 1900 ? `<br><span style="color:var(--ocm-cpr-warn)">⚠ Over Discord's 2000-char limit. Post it as two messages, or pick fewer datasets.</span>` : '');
-              }).catch(() => {
-                statusEl.innerHTML = '<span style="color:var(--ocm-cpr-crit)">The browser blocked clipboard access. Use CSV instead.</span>';
-              });
+              const { parts, tooWide } = exportDiscord(sets, keys, { maxRows: 15, mixedHistory });
+              if (tooWide) { statusEl.textContent = 'A row cannot fit safely in a Discord message. Use CSV to export the full data.';return; }
+              if (!parts.length) { statusEl.textContent = 'No rows to copy for the selected datasets.';return; }
+              if (parts.length > 1) {
+                if (partSelect.options.length !== parts.length) {
+                  partSelect.replaceChildren(...parts.map((_, i) => new Option('Part ' + (i + 1) + ' of ' + parts.length, String(i))));
+                }
+                partWrap.hidden = false;partWrap.style.display = '';
+              }
+              const index = Math.max(0, partSelect.selectedIndex), revision = ++discordRevision;
+              if (financeDiscordWriteInProgress) { statusEl.textContent = 'A Discord copy is already in progress. Wait, then try again.';return; }
+              if (typeof navigator.clipboard?.writeText !== 'function') { statusEl.textContent = 'Clipboard access is unavailable. Use CSV instead.';return; }
+              const owns = () => statusEl.isConnected && revision === discordRevision;
+              financeDiscordWriteInProgress = true;
+              (async () => {
+                try {
+                  await navigator.clipboard.writeText(parts[index]);
+                  if (owns()) statusEl.textContent = parts.length > 1
+                    ? 'Copied part ' + (index + 1) + ' of ' + parts.length + '. Paste it.' + (index + 1 < parts.length ? ' Then choose the next part.' : '') + ' Use CSV for all rows.'
+                    : 'Discord preview copied. Use CSV for all rows.';
+                } catch (_) {
+                  if (owns()) statusEl.textContent = 'The browser blocked clipboard access. Use CSV instead.';
+                } finally { financeDiscordWriteInProgress = false; }
+              })();
             }
           } catch (e) {
             statusEl.innerHTML = `<span style="color:var(--ocm-cpr-crit)">Export failed: ${esc(e.message)}</span>`;
@@ -11662,8 +12454,10 @@ ${tables}
       const rate  = finished.length ? (wins / finished.length) * 100 : null;
 
       const meta = (() => { try { return JSON.parse(OCBulkStore.getRaw(GMK.OC_ARCHIVE_META, 'null')); } catch (_) { return null; } })();
-      const archiveTotal = Object.keys(archived).length;
       const gaps = Number.isSafeInteger(meta?.gaps) && meta.gaps > 0 ? meta.gaps : 0;
+      const cutoff = meta?.stoppedAtEmptyWindows;
+      const checkedFrom = Number.isSafeInteger(cutoff) && cutoff > OC_HISTORY_FLOOR && cutoff <= Math.floor(Date.now() / 1000)
+        ? new Date(cutoff * 1000).toISOString().slice(0, 10) : '';
       const oldest = perOc.reduce((m, r) => (r.executedAt && (!m || r.executedAt < m)) ? r.executedAt : m, null);
 
       const rateTile = rate == null ? '' : kpiTile(
@@ -11673,23 +12467,23 @@ ${tables}
 
       const backfillBanner = `
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">
-          ${kpiTile('OCs tracked', perOc.length, archiveTotal ? `${archiveTotal} archived + live` : 'live API window only', 'var(--ocm-text)')}
+          ${kpiTile('OCs tracked', perOc.length, hasUnverifiedHistory ? 'includes unverified archive' : viewMode === 'tracked' ? 'saved faction records' : 'live API window only', 'var(--ocm-text)')}
           ${rateTile}
-          ${kpiTile('Oldest tracked OC', oldest ? dateStr(oldest) : '—', archiveTotal ? 'in this view' : 'API limit — backfill for more', 'var(--ocm-text-dim)')}
+          ${kpiTile('Oldest tracked OC', oldest ? dateStr(oldest) : '—', viewMode !== 'window' ? 'in this view' : 'recent window only', 'var(--ocm-text-dim)')}
         </div>
         <div id="ocm-backfill-box" style="border:1px solid var(--ocm-border-soft);border-radius:6px;padding:10px 12px;margin-bottom:12px;background:var(--ocm-bg-card)">
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
             <div style="flex:1;min-width:240px;font-size:11px;color:var(--ocm-text-muted);line-height:1.6">
-              <b style="color:var(--ocm-text)">Full history backfill.</b>
-              Torn's live call only returns the ~100 most recent OCs — everything older is invisible to the dashboard,
-              so payouts, respect and success rate all silently begin at that cutoff.
+              <b style="color:var(--ocm-text)">Check older OC history</b>
+              Torn's live call only returns the ~100 most recent OCs. Saving older history does not include it in totals automatically.
               This checks older history a month at a time and stores the completed crimes it can fetch.
               Older history can take a few minutes and may be incomplete.
             </div>
             <button id="ocm-backfill-btn" type="button" class="ocm-join-btn" style="padding:6px 14px" ${_financeBackfill ? 'disabled' : ''}>${_financeBackfill ? 'Working…' : archiveTotal ? 'Update history' : 'Backfill history'}</button>
           </div>
           ${gaps ? `<p id="ocm-backfill-gaps" role="status" style="margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--ocm-cpr-warn)">Last history check could not fetch ${gaps} time window${gaps === 1 ? '' : 's'}. Older records may be incomplete. Use the history button to try again.</p>` : ''}
-          <div id="ocm-backfill-status" style="font-size:11px;color:var(--ocm-text-muted);margin-top:8px;min-height:15px"></div>
+${checkedFrom ? `          <p id="ocm-backfill-boundary" role="status" style="margin:8px 0 0;font-size:12px;line-height:1.5;color:var(--ocm-cpr-warn)">Last history check stopped after three empty windows. Older records before ${checkedFrom} (Torn time) were not checked in that run. Totals cover the records shown.</p>` : ''}
+          <div id="ocm-backfill-status" role="status" style="font-size:11px;color:var(--ocm-text-muted);margin-top:8px;min-height:15px">${esc(financeBackfillNotice)}</div>
         </div>`;
       ocsPane = backfillBanner + ocsPane;
     }
@@ -11708,11 +12502,21 @@ ${tables}
         if (_financeBackfill) return;
         const key = hubEffectiveTornKey();
         if (!key) { bfStatus().innerHTML = '<span style="color:var(--ocm-cpr-crit)">Set your API key in Config first.</span>'; return; }
+        const revision = ocTornKeyRevision;
+        const ownsRun = () => revision === ocTornKeyRevision && hubEffectiveTornKey() === key;
+        financeBackfillNotice = '';
+        let savingStarted = false;
+        if (bfStatus()) bfStatus().textContent = '';
         _financeBackfill = true;
         bfBtn.disabled = true;
         bfBtn.textContent = 'Working…';
         try {
           await backfillOcHistory(key, (p) => {
+            if (p.saving) {
+              savingStarted = true;
+              if (bfStatus()) bfStatus().textContent = 'Checking that the history was saved…';
+              return;
+            }
             if (!bfStatus()) return;
             if (p.error) {
               bfStatus().innerHTML = `<span style="color:var(--ocm-cpr-warn)">A window failed (${esc(p.error)}) — skipping it and continuing…</span>`;
@@ -11722,13 +12526,22 @@ ${tables}
                 : '';
               bfStatus().innerHTML = `<span style="color:var(--ocm-cpr-good)">✓ Archived ${p.total} OCs (${p.added} new) in ${p.calls} calls. Refreshing…</span>${gapWarn}`;
             } else {
-              bfStatus().innerHTML = `Fetching… ${p.total} OCs archived, back to ${p.oldest.toLocaleDateString()} (${p.calls} calls)`;
+              bfStatus().innerHTML = `Fetching… ${p.total} OCs collected, back to ${p.oldest.toLocaleDateString()} (${p.calls} calls)`;
             }
-          });
-          setTimeout(() => { if (hubEffectiveTornKey() === key) loadData(key); }, 800);
+          }, ownsRun);
+          if (ownsRun()) setTimeout(() => { if (ownsRun()) loadData(key); }, 800);
         } catch (e) {
-          if (bfStatus()) bfStatus().innerHTML = `<span style="color:var(--ocm-cpr-crit)">Backfill failed: ${esc(e.message)}</span>`;
+          if (ownsRun()) {
+            financeBackfillNotice = 'History update: ' + e.message;
+            if (bfStatus()) bfStatus().textContent = financeBackfillNotice;
+          }
         } finally {
+          if (!ownsRun()) {
+            financeBackfillNotice = savingStarted
+              ? 'API key changed while history was saving. Refresh to check your saved records before choosing Update history again.'
+              : 'API key changed. This history check stopped without saving. Choose Update history to try again.';
+            if (bfStatus()) bfStatus().textContent = financeBackfillNotice;
+          }
           _financeBackfill = false;
           const current = document.getElementById('ocm-backfill-btn');
           if (current) { current.disabled = false; current.textContent = 'Update history'; }
@@ -11749,7 +12562,7 @@ ${tables}
       b.style.display = val ? '' : 'none';
       b.classList.toggle('has-attn', !!attn);
     };
-    setSb('ocm-sb-costs',    summary.armoryGaps, summary.armoryGaps > 0);
+    setSb('ocm-sb-costs',    inventoryVerified ? summary.armoryGaps : 0, inventoryVerified && summary.armoryGaps > 0);
     setSb('ocm-sb-payouts',  unpaidCount,        unpaidCount > 0);
 
     // People's badge also covers blocked/optimize, so updateTabCounts finalises it —
@@ -11780,7 +12593,7 @@ ${tables}
     });
 
     // ── wire paid toggles (stopPropagation so the row doesn't collapse)
-    const rerender = () => renderFinanceSection(crimes, armory, itemNames, itemValues, loanedOut, memberNames, itemTypes);
+    const rerender = () => renderFinanceSection(liveCrimes, armory, itemNames, itemValues, loanedOut, memberNames, itemTypes, trackedScope);
     el.querySelectorAll('[data-fin-page]').forEach(button => button.addEventListener('click', () => {
       const key = button.dataset.finPage;
       if (!Object.hasOwn(_financePages, key)) return;
@@ -11839,7 +12652,13 @@ ${tables}
 
     // ── wire profit controls (full re-render)
     el.querySelectorAll('.ocm-profit-view-btn').forEach(btn => {
-      btn.addEventListener('click', () => { GM_setValue(GMK.PROFIT_VIEW, btn.dataset.view); rerender(); });
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.view;
+        if (next === 'archive') financeArchiveOptIn = hasUnverifiedHistory ? null : archiveOrigin;
+        else { financeArchiveOptIn = null; GM_setValue(GMK.PROFIT_VIEW, next); }
+        rerender();
+        el.querySelector('.ocm-profit-view-btn[data-view="' + next + '"]')?.focus({preventScroll:true});
+      });
     });
     const sinceInput = document.getElementById('ocm-profit-since');
     if (sinceInput) sinceInput.addEventListener('change', () => {
@@ -11989,6 +12808,8 @@ ${tables}
     if (!errEl || !btn) { clearInterval(window._ocmRefresh); return; }
     _ocmLoadInFlight = true;
     const refreshOwner = ++_ocmRefreshOwner;
+    const refreshRevision = ocTornKeyRevision;
+    const ownsLoanRefresh = () => refreshOwner === _ocmRefreshOwner && refreshRevision === ocTornKeyRevision && hubEffectiveTornKey() === apiKey;
     if (typeof hubBindingPending !== 'undefined') hubBindingPending = false;
     errEl.style.display = 'none';
     btn.innerHTML = '<span class="ocm-spinner"></span>Loading…';
@@ -11999,6 +12820,7 @@ ${tables}
     // testing toggle for users whose API key works for both modes.
     const forceMember = GM_getValue(GMK.FORCE_MEMBER, false);
     if (forceMember) {
+      markLoanWorklistUnavailable();
       // Reveal the View Mode config section so the toggle remains reachable —
       // otherwise the user is locked in member mode with no way to switch back.
       const mmSection0 = document.getElementById('ocm-cfg-section-membermode');
@@ -12031,13 +12853,18 @@ ${tables}
     }
 
     try {
-      const { faction, members, armory, itemNames, itemValues, itemTypes, lastOc, exMemberNames, viewerId, loanedOut } = await fetchAll(apiKey);
+      const { faction, members, armory, itemNames, itemValues, itemTypes, lastOc, exMemberNames, viewerId, loanedOut, inventoryVerified } = await fetchAll(apiKey);
+      const id = trackedProfitFactionId(faction);
+      await _ocBulkReady;
+      const trackedScope = { id, owner: refreshOwner, revision: refreshRevision, inventoryVerified, viewerId, loaded: id !== null && await OCBulkStore.hydrateScopedKey(trackedProfitKey(id)) };
+      if (!ownsLoanRefresh() || GM_getValue(GMK.FORCE_MEMBER, false)) return;
       // The await above can outlive a SPA navigation away from the Crimes tab —
       // renderDashboard self-guards, but the mmSection/TornStats code below doesn't.
       if (!btn.isConnected) { _ocmLoadInFlight = false; if (typeof hubBindingPending !== 'undefined' && hubBindingPending) hubBindingQueueRefresh(); return; }
       // Stash for debug snapshot — sanitised on demand, not here
+      if (!inventoryVerified) markLoanWorklistUnavailable('inventory');
       window._ocmDebug = { mode: 'leader', fetchedAt: Date.now(), faction, members, armory, itemNames, lastOc, exMemberNames };
-      renderDashboard(faction, members, armory, itemNames, lastOc, exMemberNames, itemValues, viewerId, loanedOut, itemTypes);
+      renderDashboard(faction, members, armory, itemNames, lastOc, exMemberNames, itemValues, viewerId, loanedOut, itemTypes, trackedScope);
       // Leader mode succeeded — show the View Mode toggle in Config
       const mmSection = document.getElementById('ocm-cfg-section-membermode');
       if (mmSection) mmSection.style.display = '';
@@ -12054,7 +12881,7 @@ ${tables}
             // Keep valid imported CPR for the next refresh, but never redraw a superseded Torn snapshot.
             if (refreshOwner === _ocmRefreshOwner && btn.isConnected
                 && document.getElementById('ocm-refresh-btn') === btn && !GM_getValue(GMK.FORCE_MEMBER, false)) {
-              renderDashboard(faction, members, armory, itemNames, lastOc, exMemberNames, itemValues, viewerId, loanedOut, itemTypes);
+              renderDashboard(faction, members, armory, itemNames, lastOc, exMemberNames, itemValues, viewerId, loanedOut, itemTypes, trackedScope);
             }
           })
           .catch(err => {
@@ -12066,6 +12893,8 @@ ${tables}
           .finally(() => { _tsFetchInFlight = false; });
       }
     } catch (leaderErr) {
+      if (!ownsLoanRefresh()) return;
+      markLoanWorklistUnavailable();
       // Faction access failed — log it so we can debug, then try member mode
       console.warn('[OCM] Leader mode failed, falling back to member mode:', leaderErr);
       try {
@@ -12744,7 +13573,7 @@ ${tables}
       (st.fAction === 'all' || r.cat === st.fAction) &&
       (st.fMember === 'all' || r.mid === st.fMember) &&
       (st.days === 'all' || r.ts >= Date.now() / 1000 - Number(st.days) * 86400) &&
-      (!q || (r.item || '').toLowerCase().includes(q) || (r.name || '').toLowerCase().includes(q))
+      (!q || [r.item, r.name, r.toName].some(value => typeof value === 'string' && value.toLowerCase().includes(q)))
     );
     const pages = Math.max(1, Math.ceil(matched.length / 50));
     st.page = Math.max(0, Math.min(st.page || 0, pages - 1));
@@ -12767,7 +13596,7 @@ ${tables}
     </tr>`).join('');
     return OCUI.card({ title: '📜 Activity log', right: `${_num(shown.length)} shown`, body:
       stale + filters +
-      (shown.length ? `<div style="overflow-x:auto"><table class="ocm-members-table ocm-arm-log-table"><thead><tr><th class="n">When</th><th class="l">Member</th><th class="l">Action</th><th class="l">Item</th><th class="n">Qty</th></tr></thead><tbody>${body}</tbody></table></div>` : '<p role="status">No activity matches your filters.</p><button id="ocm-arm-clear-filters" type="button">Clear filters</button>') +
+      (shown.length ? `<div style="overflow-x:auto"><table class="ocm-members-table ocm-arm-log-table" data-oc-native-pager><thead><tr><th class="n">When</th><th class="l">Member</th><th class="l">Action</th><th class="l">Item</th><th class="n">Qty</th></tr></thead><tbody>${body}</tbody></table></div>` : '<p role="status">No activity matches your filters.</p><button id="ocm-arm-clear-filters" type="button">Clear filters</button>') +
       `<div class="ocm-arm-pager"><button id="ocm-arm-prev" type="button" ${st.page === 0 ? 'disabled' : ''}>Previous</button><span>${_num(matched.length)} matches · ${st.page + 1} / ${pages}</span><button id="ocm-arm-next" type="button" ${st.page >= pages - 1 ? 'disabled' : ''}>Next</button></div><p class="ocm-arm-intro">Counts cover loaded faction history only. Backfill loads older activity and uses additional API calls.</p>` });
   }
 
@@ -12844,6 +13673,7 @@ ${tables}
   // Reuses analyseOcItems() over the data stashed by renderFinanceSection.
   function _armOcStock() {
     const d = _armDataCache;
+    if (!d && _loanWorklistLocal?.unavailable) return OCUI.card({ title: 'OC item stock', body: '<p role="status">' + worklistWarning(_loanWorklistLocal) + '</p>' });
     if (!d) return OCUI.card({ title: '🎯 OC item stock', body: '<div style="color:var(--ocm-text-dim)">Open the <b>Crimes</b> tab once so OC + armoury data loads, then come back.</div>' });
     const { items, summary } = analyseOcItems(d.crimes, d.armory, d.itemNames, d.itemValues, d.memberNames);
     const active = items.filter(it => it.needed > 0);
@@ -12883,8 +13713,130 @@ ${tables}
 
   // Loans view — moved here from People. Loans to hand out (urgency-grouped) +
   // retrievables, with loan-aging cross-referenced from the activity ledger.
+  let personalInventoryPending = false;
+
+  function personalInventoryHandoff() {
+    if (new URLSearchParams(location.hash.slice(1)).get('oc-suite-send') !== '1') return;
+    let draft;
+    try {
+      const saved = window.sessionStorage.getItem(personalInventoryIntentKey);
+      window.sessionStorage.removeItem(personalInventoryIntentKey);
+      if (typeof saved !== 'string' || saved.length > 1024) return;
+      draft = JSON.parse(saved);
+    } catch (_) { return; }
+    // Consume the handoff at the destination; no account details or token travel in the URL.
+    try { window.history.replaceState(window.history.state, '', location.pathname + location.search); } catch (_) {}
+    const current = () => location.pathname === '/item.php' && !document.hidden
+      && Date.now() >= draft.at && Date.now() - draft.at <= 120000
+      && draft.actor && personalInventoryPageActor() === draft.actor;
+    const mount = () => {
+      if (!draft || typeof draft.at !== 'number' || !personalInventoryId(draft.actor) || !personalInventoryId(draft.itemId)
+        || !personalInventoryId(draft.uid) || typeof draft.itemName !== 'string' || !current()) return;
+      const box = document.createElement('aside');
+      box.id = 'ocm-personal-send-draft';
+      box.style.cssText = 'padding:12px;margin:8px 0;border:1px solid currentColor;line-height:1.5';
+      const title = document.createElement('strong');
+      title.textContent = 'OC Suite: send one ' + draft.itemName + ' to Torn user ' + draft.uid;
+      const how = document.createElement('p');
+      how.textContent = 'Find this item in Items and open its native Send option. Check the item, recipient and quantity before sending. A personal send is not a faction loan.';
+      const status = document.createElement('p');
+      status.setAttribute('role', 'status');
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = 'Dismiss';
+      close.addEventListener('click', () => box.remove());
+      box.append(title, how);
+      if (draft.stack === true) {
+        const fill = document.createElement('button');
+        fill.type = 'button';
+        fill.textContent = 'Fill open Send fields';
+        fill.addEventListener('click', event => {
+          if (!event.isTrusted || !current()) { status.textContent = 'Draft expired or account changed. Start again from Loans.'; return; }
+          if (!fillPersonalSendDraft(draft)) { status.textContent = 'Could not verify the open Send fields. Enter the recipient ID and quantity 1 manually.'; return; }
+          status.textContent = 'Entered recipient ID and quantity 1. Select the recipient if Torn asks, then review and send yourself.';
+          fill.disabled = true;
+        });
+        box.append(fill);
+      }
+      box.append(close, status);
+      (document.querySelector('.content-wrapper') || document.body)?.prepend(box);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, {once:true});
+    else mount();
+  }
+
+  function wirePersonalInventoryChecks(pane) {
+    pane?.querySelectorAll('.ocm-personal-stock').forEach(button => button.addEventListener('click', async event => {
+      if (!event.isTrusted || !hubBindingAwake()) return;
+      const wrap = button.closest('.ocm-personal-stock-wrap');
+      const status = wrap?.querySelector('[role="status"]');
+      if (!status) return;
+      if (personalInventoryPending) { status.textContent = 'An inventory check is already running.'; return; }
+      const cache = _armDataCache;
+      const record = cache?.loans?.find(l => l.inArmory === false && String(l.itemId) === button.dataset.item && String(l.uid) === button.dataset.uid);
+      const itemId = personalInventoryId(record?.itemId), uid = personalInventoryId(record?.uid);
+      const actor = personalInventoryPageActor();
+      const key = hubEffectiveTornKey();
+      const revision = ocTornKeyRevision;
+      const current = () => pane.isConnected && button.isConnected && pane.contains(button) && ARM.state.view === 'loans'
+        && button.getClientRects().length > 0 && window.getComputedStyle(button).visibility === 'visible' && cache === _armDataCache
+        && cache?.loanRevision === ocTornKeyRevision && revision === ocTornKeyRevision
+        && key === hubEffectiveTornKey() && hubBindingAwake() && actor === personalInventoryPageActor();
+      const category = personalInventoryCategory(cache?.itemTypes?.[itemId]);
+      if (!key || !actor || actor !== cache?.loanViewer || !uid || uid === actor || !itemId || !current()) {
+        status.textContent = 'Could not verify this loan row and your signed-in Torn account. Refresh Crimes first.';
+        return;
+      }
+      if (!category) { status.textContent = 'Could not verify the item category. Check Torn Items manually.'; return; }
+      wrap.querySelector('.ocm-personal-open')?.remove();
+      status.textContent = 'Checking your inventory...';
+      button.disabled = true;
+      personalInventoryPending = true;
+      let result;
+      try { result = await checkPersonalInventory(category, itemId, key, current); }
+      finally {
+        personalInventoryPending = false;
+        if (button.isConnected) button.disabled = false;
+      }
+      if (!current()) {
+        if (status.isConnected) status.textContent = 'Inventory check expired. Refresh Crimes and try again.';
+        return;
+      }
+      if (result.state === 'missing') { status.textContent = 'Torn did not list an unequipped personal copy in this category. Check Items before buying.'; return; }
+      if (result.state !== 'owned') { status.textContent = 'Personal inventory could not be verified. Check Torn Items yourself.'; return; }
+      status.textContent = 'Torn lists a personal copy (inventory may be cached). Verify it in Items.';
+      const open = document.createElement('a');
+      open.href = '/item.php';
+      open.className = 'ocm-personal-open ocm-loan-btn';
+      open.textContent = 'Open Items';
+      const expires = Date.now() + 120000;
+      open.addEventListener('click', event => {
+        if (!event.isTrusted || !current() || Date.now() > expires) {
+          event.preventDefault();
+          open.remove();
+          status.textContent = 'Inventory check expired. Check your items again.';
+          return;
+        }
+        // Same-tab handoff. Modified clicks can still visit Items, but do not stage a draft.
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        try {
+          window.sessionStorage.setItem(personalInventoryIntentKey, JSON.stringify({
+            at:Date.now(), actor, itemId, uid, itemName:String(record.itemName || 'item #' + itemId).slice(0,160), stack:result.stack
+          }));
+          window.location.assign('/item.php#oc-suite-send=1');
+        } catch (_) {
+          try { window.sessionStorage.removeItem(personalInventoryIntentKey); } catch (_) {}
+          status.textContent = 'Draft handoff unavailable. Open Items manually and send one to Torn user ' + uid + '.';
+        }
+      });
+      wrap.append(open);
+    }));
+  }
+
   function _armLoans() {
     const d = _armDataCache;
+    if (!d && _loanWorklistLocal?.unavailable) return OCUI.card({ title: 'Loans', body: '<p role="status">' + worklistWarning(_loanWorklistLocal) + '</p>' });
     if (!d || !d.loans) return OCUI.card({ title: '🤝 Loans', body: '<div style="color:var(--ocm-text-dim)">Open the <b>Crimes</b> tab once so OC + armoury data loads, then come back.</div>' });
     const now = Date.now() / 1000;
     const loans = d.loans || [];
@@ -12906,7 +13858,7 @@ ${tables}
     const etaCol = (ts) => { if (!ts) return 'var(--ocm-text-muted)'; const h = (ts - now) / 3600; if (h < 12) return 'var(--ocm-cpr-crit)'; if (h < 48) return 'var(--ocm-cpr-warn)'; return 'var(--ocm-text-dim)'; };
     const giveCell = (l) => l.inArmory
       ? `<a href="${armoryGiveUrl(armorySubOfItem(l.itemId))}" class="ocm-loan-btn ocm-loan-go" data-item="${OCUI.esc(String(l.itemId))}" data-itemname="${OCUI.esc(l.itemName)}" data-uid="${OCUI.esc(String(l.uid))}" data-member="${OCUI.esc(l.name)}" data-sub="${armorySubOfItem(l.itemId)}" title="Fills the loan form in place: ${OCUI.esc(l.itemName)} → ${OCUI.esc(l.name)}. Check it, then press LOAN.">Give ▸</a>`
-      : `<a href="${marketUrlOf(l.itemId)}" target="_blank" class="ocm-buy-btn" title="None in the armory — opens the item market to source one first.">Buy ▸</a>`;
+      : `<div class="ocm-personal-stock-wrap" style="display:flex;gap:6px;align-items:flex-end;flex-direction:column"><button type="button" class="ocm-personal-stock" style="min-height:44px" data-item="${OCUI.esc(String(l.itemId))}" data-uid="${OCUI.esc(String(l.uid))}">Check my items</button><span role="status" style="font-size:11px"></span><a href="${marketUrlOf(l.itemId)}" target="_blank" class="ocm-buy-btn" title="None in the armory — opens the item market to source one first.">Buy ▸</a></div>`;
     const loanRow = (l) => `<tr style="${l.inArmory ? '' : 'opacity:.7'}">
       <td class="l">${_nameLink(l.name, l.uid)}</td>
       <td class="l"><a href="${marketUrlOf(l.itemId)}" target="_blank" style="color:var(--ocm-text-card);text-decoration:none">${OCUI.esc(l.itemName)} ${l.isTool ? '🔧' : '📦'}</a></td>
@@ -12932,7 +13884,7 @@ ${tables}
       handOut = OCUI.card({
         title: '🤝 Loans to hand out', right: `<button id="ocm-arm-loan-copy" style="${_btnStyle}">📋 Copy for chat</button>`,
         body:
-          '<div style="font-size:10.5px;color:var(--ocm-text-muted);margin-bottom:8px;line-height:1.5"><b style="color:var(--ocm-cpr-good)">Give ▸</b> opens the armory with the loan form prefilled — check it and press LOAN (Torn\'s API can\'t loan for you). <b style="color:var(--ocm-link)">Buy ▸</b> = none stocked, source one first.</div>' +
+          '<div style="font-size:10.5px;color:var(--ocm-text-muted);margin-bottom:8px;line-height:1.5"><b>Give</b> opens the armory. On PDA, use the on-page loan guide to find the item and open its native Loan form. Review the fields and press LOAN yourself. <b>Check my items</b> checks your personal inventory when the armory is out. <b>Buy</b> opens the market. A personal send is not a faction loan.</div>' +
           (urgent.length ? `<div style="color:var(--ocm-cpr-crit);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px">🔴 Urgent — OC ready soon</div>${loanTable(urgent)}` : '') +
           (later.length ? `<div style="color:var(--ocm-text-dim);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin:${urgent.length ? '14px' : '0'} 0 4px">Later</div>${loanTable(later)}` : ''),
       });
@@ -12982,6 +13934,7 @@ ${tables}
     document.getElementById('ocm-arm-backfill')?.addEventListener('click', () => _armLoad(true));
     // Loan/retrieve buttons: record the intent + navigate to the item's row in place.
     wireLoanGoButtons(document.getElementById('ocm-pane-armoury'));
+    wirePersonalInventoryChecks(document.getElementById('ocm-pane-armoury'));
     document.getElementById('ocm-arm-loan-copy')?.addEventListener('click', async () => {
       const pane = document.getElementById('ocm-pane-armoury');
       if (!pane?.isConnected) return;
@@ -13333,7 +14286,7 @@ ${tables}
           if (k) { loadData(k); scheduleRefresh(k); }
           return;
         }
-        GM_setValue(GMK.API_KEY, key);
+        trackOcTornKeyChange(() => GM_setValue(GMK.API_KEY, key));
         document.getElementById('ocm-api-input').value = '••••••••••••••••';
         document.getElementById('ocm-key-status').textContent = `Key saved ✓ · CPR ${CPR_WARN}%/${CPR_CRIT}% · W ${WEIGHT_HIGH}%/${WEIGHT_MID}% · ↻${REFRESH_S}s`;
         loadData(key);
@@ -15901,10 +16854,9 @@ function hubApplySettings(page, values) {
 async function hubSavePersonalSecrets(page, patch) {
   if (page !== 'connection' || !patch || Object.keys(patch).some(key => key !== 'personalApiKey') ||
       typeof patch.personalApiKey !== 'string' || !/^[a-zA-Z0-9]{16}$/.test(patch.personalApiKey)) throw new Error('Invalid personal key.');
-  const before = hubEffectiveTornKey();
-  GM_setValue(GMK.API_KEY, patch.personalApiKey);
+  const changed = trackOcTornKeyChange(() => GM_setValue(GMK.API_KEY, patch.personalApiKey));
   const input = document.getElementById('ocm-api-input'); if (input) input.value = '••••••••••••••••';
-  if (before !== hubEffectiveTornKey()) hubBindingQueueRefresh();
+  if (changed) hubBindingQueueRefresh();
 }
 const hubPrivateCredentialClient = createHubCredentialClient({storage: createHubCredentialStorage(getHubPlatformEnvironment(), 'oc-suite-hub-client-v1'), crypto: globalThis.crypto, scriptId: 'oc-suite'});
 const hubSettingsFeatures = createHubScriptSettings(hubSettingsPages, hubReadSettings, hubApplySettings, hubPrivateCredentialClient, undefined, hubSavePersonalSecrets);
@@ -15933,9 +16885,7 @@ function hubBindingTabState(event) {
 }
 function hubBindingCredentialChanged(provider, value) {
   if (provider !== 'torn') return;
-  const before = hubEffectiveTornKey();
-  hubStoreSharedTornKey(value);
-  if (before !== hubEffectiveTornKey()) hubBindingQueueRefresh();
+  if (hubStoreSharedTornKey(value)) hubBindingQueueRefresh();
 }
 Object.assign(hubSettingsFeatures, {
   sharedProviders: ['torn'],
