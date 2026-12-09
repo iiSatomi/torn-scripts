@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.34
+// @version      0.13.0-beta.35
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.34';
+  const BUILD_VERSION='0.13.0-beta.35';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1400,7 +1400,7 @@
   let pigRisk=false;
   let lastMark=null, lastMeritMark=null, findMerit, panel, status, advice, selector, docs, title, skillInput,
     go, meritGo, meritSummary, compactDo, compactMerit, enable, pinList, enableLabel, pinHelp, nextHeadline, nextMeta, settings, scheme, strategyControl, extraWrap, meritControl, meritHelp, pigRiskLabel, pigRiskInput, guideLink, armed=false, timer=null, rendered='', pinned=null, displayed=Object.create(null), pinnedChoices=[],
-    gesture=null, authorized=false, inClick=false, lastAction=-Infinity, handoff='', handoffSlot='do', observedRoute=null;
+    gesture=null, authorized=true, inClick=false, lastAction=-Infinity, handoff='', handoffSlot='do', observedRoute=null;
   // Torn PDA tab state supplements browser focus; it never arms a shortcut.
   // Use the initial snapshot plus events, without an asynchronous bridge call
   // whose reply could arrive after a newer inactive state.
@@ -1609,8 +1609,8 @@
     nextMeta=make('span');nextMeta.className='tcg-next-meta';
     nextHeadline=make('strong');card.append(nextMeta,nextHeadline,status);
     const help=make('details');help.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources);
-    settings.append(pigRiskLabel,help);
-    panel.append(title,actions,compactDo,compactMerit,enableLabel,settings);
+    settings.append(enableLabel,pigRiskLabel,help);
+    panel.append(title,actions,compactDo,compactMerit,settings);
   }
   const actionOverlay='#tcg-panel,dialog,[role="dialog"],[aria-modal="true"]';
   const actionControl='button,[role="button"]';
@@ -1662,7 +1662,21 @@
       const heading=scopes.length===1?scopes[0]:null;
       const first=heading?.firstElementChild;
       const head=heading && (usePrimary||heading.matches('h3,h4,[role="heading"]')?heading:(first&&owned(first)?first:null));
-      const label=foregroundText(head,row,scope).trim();
+      let label=foregroundText(head,row,scope).trim();
+      if(key==='searchforcash'){
+        // Mobile layout documented by Lazy Crimes. Read only the title in this
+        // same row. Competing or duplicate titles never establish identity.
+        const mobileTitles=evidence('[class^="titleAndIcon__"],[class*=" titleAndIcon__"]');
+        if(mobileTitles.length){
+          const mobile=mobileTitles.length===1?mobileTitles[0]:null;
+          const mobileHead=mobile?.firstElementChild;
+          const mobileName=foregroundText(mobileHead&&owned(mobileHead)?mobileHead:mobile,row,scope).trim();
+          const normalizeVenue=value=>normalize(value).replace(/^search the /,'');
+          if(!cashNames.has(normalize(mobileName))||scopes.length>1||
+              (cashNames.has(normalize(label))&&normalizeVenue(label)!==normalizeVenue(mobileName)))continue;
+          label=mobileName;
+        }
+      }
       const simple=normalize(label).replace(/\u2019/g,"'");
       const conditions=heading?[...heading.querySelectorAll('span,div')].filter(owned)
         .map(el=>percentCondition(foregroundText(el,row,scope))).filter(n=>n!==null):[];
@@ -1871,7 +1885,7 @@
     const nameOf=c=>c.action+' · '+c.label+' · '+(c.nerve===0?'setup':c.nerve+' N');
     go.disabled=!authorized||!forward;
     meritGo.disabled=!authorized||!meritForward;
-    const doLabel=forward?nameOf(picked):stage.title;
+    const doLabel=forward?nameOf(picked):venueAdvice?'Review '+venueAdvice.label+' in Torn (shortcut unverified)':stage.title;
     const meritLabel=meritForward?nameOf(meritPick):merit?merit.title+' · '+meritStatus:'Choose an honor';
     setText(compactDo,(handoffSlot==='do'&&handoff?handoff+' ': '')+'Do: '+doLabel+
       (forward&&!authorized?' · Enable one-click to use.':!forward?' · See Settings.':''));
@@ -1954,9 +1968,9 @@
   window.addEventListener('hashchange',()=>{pinned=null;handoff='';clear();schedule();});
   window.addEventListener('popstate',()=>{pinned=null;handoff='';clear();schedule();});
   window.addEventListener('pagehide',()=>{
-    armed=false;authorized=false;pinned=null;handoff='';
-    // Reset the cached controls as well as the dispatch state.
-    if(enable)enable.checked=false;
+    armed=false;pinned=null;handoff='';
+    // A cached document still needs fresh interaction. Keep any manual opt-out.
+    if(enable)enable.checked=authorized;
     if(go)go.disabled=true;
     if(meritGo)meritGo.disabled=true;
     if(timer!==null){clearTimeout(timer);timer=null;}
