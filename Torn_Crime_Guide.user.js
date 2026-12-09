@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.33
+// @version      0.13.0-beta.34
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.33';
+  const BUILD_VERSION='0.13.0-beta.34';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -266,7 +266,7 @@
     graffiti:{"skill":"Let Us Spray","extras":[["fresh-blud","Fresh Blud","Reach Graffiti skill 70 and five stars (500 current tags) in one unlocked district. The wiki lists East Side, North Side and Red-Light District. The player guide also documents West Side and Residential District. Check Torn for the specific crew-joining unique; a generic star is not enough."],["urban-legend","Urban Legend","Reach five reputation stars in all seven districts. Merit considers all visible districts below five stars with verified paint and tag counts. Your preferred district still applies to Do.","reputation"]]},
     shoplifting:{"skill":"Retail Therapy","extras":[["notorious","Notorious","Get every store to 100% notoriety at the same time. The ordinary safety settings are not a plan for this honor."],["crown-jewel","Crown Jewel","Obtain the Cluster Ring from the Jewelry Store at skill 100 and 0% notoriety with cameras disabled and the guard off duty. Other uniques share those conditions. Try it manually in Torn and verify the honor there."]]},
     pickpocketing:{"skill":"Pocketeer","extras":[["pig-rustler","Pig Rustler","Try for the badge only on a running Police Officer with a unique outcome listed on the button. Allow this risky Merit attempt separately; it can fail or send you to jail. Do keeps its own risk setting.","unique"],["slim-pickings","Slim Pickings","For this honor, wait for an explicitly Skinny target and avoid ordinary Do on other marks. The guide does not count attempts as successes or infer your honor progress.","progress"]]},
-    cardskimming:{"skill":"King PIN","extras":[["zero-liability","Zero Liability","Successfully recover one skimmer with at least 250 card details on that device. Merit ignores the account's stored balance.","progress"],["line-of-credit","Line of Credit","Sell at least 10,000 stored details in one sale. Review the entire balance in Torn before acting."]]},
+    cardskimming:{"skill":"King PIN","extras":[["zero-liability","Zero Liability","Successfully recover one skimmer with at least 250 card details on that device. Merit ignores the account's stored balance.","progress"],["line-of-credit","Line of Credit","Successfully sell at least 10,000 stored details in one sale. Check the Sell card details row in Torn, not the counts on installed skimmers. The manual sale costs 6 nerve and risks your entire stored balance."]]},
     burglary:{"skill":"Breaking and Entering","extras":[["key-to-the-city","Key to the City","In Torn, successfully burgle all 34 distinct property types. Repeats do not count. Tap the art above the Burglary skill bar and scroll through the per-property success stats. Scouting alone does not count. Use ordinary Scout in the missing type's district; Focused Scout only lists types you have already completed. The last three types unlock at skill 100."],["homing","Homing","In Torn's scouting dropdown, pick a specific property type you have already burgled successfully, then manually press Locate (9 nerve). Ordinary Scout (3 nerve) does not count. The first Focused Scout is the trigger; you don\u2019t need to burglarize the new target."]]},
     hustling:{"skill":"Crowd Teaser","extras":[["tekkers","Tekkers","Max out each Torn game separately: Cornhole 7, Snail Racing 9, Find the Lady 11, Shell Game 12. Compare each Technique readout with its cap, not the cash amount, audience size or Hustling skill. Demo and Hype build interest, not Technique. Check the honor in Torn when all four are maxed."],["snake-oil","Snake Oil","Win $100,000 on a single in-game bet. This mode never places a bet."]]},
     disposal:{"skill":"Trash Bandit","extras":[["dissolving-agent","Dissolving Agent","Complete the exact Dead Body job with Dissolve in Torn. Selecting the method is free; committing costs 14 nerve and consumes Hydrochloric Acid. Success is not guaranteed.","progress"],["clean-slate","Clean Slate","Check the Disposal banner first: a hidden-jobs notice means clearing the visible jobs will not count. Finish every job before 00:00 Torn time. Any regular or critical fail rules out that day; check your Torn log, even if the job list is empty."]]},
@@ -470,6 +470,19 @@
     return count.invalid||yes&&no?'unknown':yes?'yes':no?'no':'unknown';
   }
   const phaseMessage=(state,title,reason,choice=null)=>({state,title,reason,choice});
+  function lineOfCreditStatus(rows){
+    // A balance readout is guidance only. No sale is forwarded.
+    const sales=rows.filter(row=>row.action==='sell card details');
+    if(sales.length!==1 || sales[0].nerve!==6)
+      return 'Stored balance not verified. Check the Sell card details row in Torn.';
+    const cues=bootSkimCues(sales[0]);
+    const count=stageCount([...cues],['stored balance','stored card details','card details balance']);
+    if(!count.known)return 'Stored balance not verified. Do not count details still on devices.';
+    const formatted=n=>n.toLocaleString('en-US');
+    const display=formatted(count.value)+' stored details shown. ';
+    if(count.value<10000)return display+formatted(10000-count.value)+' more needed before the honor threshold.';
+    return display+'This meets the quantity requirement, not proof of a successful sale.';
+  }
   const normalizedStageTarget=row=>normalize(row.label).replace(/^sci[\u2010\u2011\u2013]fi$/,'sci-fi');
   function bootSkimGuidance(key,members,settings={},skill=null){
     if(key!=='bootlegging'&&key!=='cardskimming')return null;
@@ -1333,7 +1346,7 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey}; return;
+    module.exports={crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey}; return;
   }
   const visible=n=>!!(n?.isConnected && n.getClientRects().length && getComputedStyle(n).visibility==='visible' &&
     !n.closest('[hidden],[inert],[aria-hidden="true"]'));
@@ -1627,7 +1640,8 @@
     const searchMerit=slot==='merit'&&key==='searchforcash'&&['shore-thing','spoiled-rotten'].includes(currentSettings.merit);
     const notoriousMerit=slot==='merit'&&key==='shoplifting'&&currentSettings.merit==='notorious';
     const zeroLiabilityMerit=slot==='merit'&&key==='cardskimming'&&currentSettings.merit==='zero-liability';
-    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit;
+    const lineOfCreditMerit=slot==='merit'&&key==='cardskimming'&&currentSettings.merit==='line-of-credit';
+    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit;
     const inspected=passportOnly||preserveDisabled?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
@@ -1836,7 +1850,8 @@
     const spoiledMerit=!covered&&key==='searchforcash'&&currentSettings.merit==='spoiled-rotten';
     const notoriousMerit=!covered&&key==='shoplifting'&&currentSettings.merit==='notorious';
     const zeroLiabilityMerit=!covered&&key==='cardskimming'&&currentSettings.merit==='zero-liability';
-    const meritList=shoreMerit||spoiledMerit||passportMerit||slimMerit||pigMerit||notoriousMerit||zeroLiabilityMerit?visibleActions(host,key,'merit'):undefined;
+    const lineOfCreditMerit=!covered&&key==='cardskimming'&&currentSettings.merit==='line-of-credit';
+    const meritList=shoreMerit||spoiledMerit||passportMerit||slimMerit||pigMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit?visibleActions(host,key,'merit'):undefined;
     const meritPick=covered||invalidSkill||!merit?.goal?null:choose(host,key,'merit',meritList);
     const venueAdvice=!covered&&!picked&&!pinned&&['searchforcash','pickpocketing','graffiti','shoplifting'].includes(key)?
       recommendedChoice(key,list,config,skill):null;
@@ -1861,7 +1876,9 @@
     setText(compactDo,(handoffSlot==='do'&&handoff?handoff+' ': '')+'Do: '+doLabel+
       (forward&&!authorized?' · Enable one-click to use.':!forward?' · See Settings.':''));
     compactMerit.hidden=!merit;
-    setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel:'');
+    const creditStatus=lineOfCreditMerit?lineOfCreditStatus(meritList):'';
+    setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel+
+      (creditStatus?' · '+creditStatus:''):'');
     const meritContext=!merit?'Use Pick honor to choose a target. It won\u2019t change Do.':
       meritForward?merit.title+' · '+(authorized?'Only this honor\u2019s target.':'Turn on \u201cEnable one-click for this session\u201d to use Merit.'):
       covered?'Close Torn\u2019s dialog first.':invalidSkill?skillCorrection:shoreMerit?(shoreThingEvidence(meritList).reason||merit.reason):
@@ -1869,6 +1886,7 @@
       slimMerit?slimPickingsEvidence(meritList,currentSettings,skill).reason||merit.reason:
       spoiledMerit?spoiledRottenEvidence(meritList).reason||merit.reason:
       key==='shoplifting'&&currentSettings.merit==='crown-jewel'?(crownJewelBlocker(list,skill)||merit.reason):
+      lineOfCreditMerit?creditStatus+' '+merit.reason:
       zeroLiabilityMerit?zeroLiabilityEvidence(meritList,meritSettings,skill).reason+' '+merit.reason:
       passportMerit?(stageDecision(key,meritList,currentSettings,skill)?.reason||merit.reason):merit.reason;
     const urban=!covered&&key==='graffiti'&&currentSettings.merit==='urban-legend'?urbanLegendStatus(list):'';
