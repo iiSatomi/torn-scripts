@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.35
+// @version      0.13.0-beta.36
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.35';
+  const BUILD_VERSION='0.13.0-beta.36';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1663,6 +1663,19 @@
       const first=heading?.firstElementChild;
       const head=heading && (usePrimary||heading.matches('h3,h4,[role="heading"]')?heading:(first&&owned(first)?first:null));
       let label=foregroundText(head,row,scope).trim();
+      if(key==='graffiti'&&usePrimary&&first&&owned(first)){
+        // A district title can sit next to controls inside the native heading.
+        // Ignore the rest of that heading only if the first cell names a district.
+        const districtTitle=foregroundText(first,row,scope).trim();
+        const knownTitle=value=>districtOptions.some(name=>districtKey(name)===districtKey(value));
+        if(knownTitle(districtTitle)){
+          const competing=[...heading.children].slice(1).filter(owned)
+            .map(node=>foregroundText(node,row,scope).trim())
+            .some(name=>knownTitle(name)&&districtKey(name)!==districtKey(districtTitle));
+          if(competing)continue;
+          label=districtTitle;
+        }
+      }
       if(key==='searchforcash'){
         // Mobile layout documented by Lazy Crimes. Read only the title in this
         // same row. Competing or duplicate titles never establish identity.
@@ -1688,6 +1701,21 @@
           normalize(e.getAttribute('aria-label'))==='notoriety'&&e.getAttribute('role')==='progressbar'&&
           /^(?:100|\d{1,2})(?:\.\d+)?$/.test(e.getAttribute('aria-valuenow')||'')
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
+      if(key==='graffiti'){
+        // A visible count on this exact district row is useful for reputation.
+        // Source: Lazy Crimes 2.1.6 public Graffiti layout. It is not paint readiness.
+        const meters=evidence('[class^="tagsCount__"],[class*=" tagsCount__"]');
+        const official=meters.length===1?foregroundText(meters[0],row,scope).trim():'';
+        if(meters.length){
+          const generic=cues.filter(c=>/^reputation tags(?::| )/.test(c));
+          if(meters.length===1&&/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(official)){
+            const parsed=Number(official.replaceAll(',',''));
+            if(Number.isSafeInteger(parsed)&&(!generic.length||stageCount(generic,['reputation tags']).value===parsed))
+              cues.push('reputation tags: '+parsed);
+            else for(const cue of generic)cues.splice(cues.indexOf(cue),1);
+          }else for(const cue of generic)cues.splice(cues.indexOf(cue),1);
+        }
+      }
       if(key==='hustling'&&row&&[...row.querySelectorAll('button,[role="button"]')]
         .some(b=>b.closest(scope)===row&&enabled(b)&&!b.closest(actionOverlay)&&
           /^(?:win|lose|bet|place bet)(?:[, ]|$)/.test(normalize(b.getAttribute('aria-label')||foregroundText(b,row)))))
