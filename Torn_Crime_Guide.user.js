@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.38
+// @version      0.13.0-beta.39
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.38';
+  const BUILD_VERSION='0.13.0-beta.39';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -80,6 +80,17 @@
   ];
   const markCue=new Set(['walking','on phone','on the phone','listening to music','distracted','running','loitering','begging','stumbling','soliciting']);
   const markBuild=new Set(['skinny','average','athletic','muscular','heavyset']);
+  // PDA title may include the same mark's display timer. Do not treat
+  // arbitrary suffixes or other extension annotations as game evidence.
+  function pocketTitleWithTimer(raw){
+    const name=String(raw||'').trim().replace(/\s+/g,' ');
+    const parts=/^([a-z]+(?: [a-z]+)*?)\s*((?:[1-9]\d?m(?: ?(?:0|[1-5]?\d)s)?|(?:0|[1-5]?\d)s))$/i.exec(name);
+    return parts&&targetGroups.some(group=>group.includes(normalize(parts[1])))?parts[1]:'';
+  }
+  function pocketPhysicalBuild(raw){
+    const parts=/^(skinny|average|athletic|muscular|heavyset) [1-8]'(?:[0-9]|1[01])" [1-9]\d{1,2} lbs$/i.exec(String(raw||'').trim().replace(/\s+/g,' '));
+    return parts?normalize(parts[1]):'';
+  }
   function pocketEvidence(raw){
     const cues=(raw||[]).map(c=>normalize(c).replace(/[.!]$/,''));
     const state=new Set(cues.map(s=>s.replace(/^(?:target )?status: /,'').replace(/^on the phone$/,'on phone')).filter(s=>markCue.has(s)));
@@ -1414,7 +1425,7 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={compactDoStatus,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
+    module.exports={compactDoStatus,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
   }
   const visible=n=>!!(n?.isConnected && n.getClientRects().length && getComputedStyle(n).visibility==='visible' &&
     !n.closest('[hidden],[inert],[aria-hidden="true"]'));
@@ -1527,6 +1538,12 @@
       #tcg-panel .tcg-compact{font-size:12px;color:#d1e8f7;margin:3px 0}
       #tcg-panel .tcg-opt{min-height:44px;font-size:13px}
       #tcg-panel details{padding:5px 0} #tcg-panel summary{cursor:pointer;min-height:44px;align-content:center}
+      #tcg-panel .tcg-settings :is(select,input,button){box-sizing:border-box;min-width:0}
+      #tcg-panel .tcg-settings .tcg-session-toggle{min-height:44px}
+      @media(max-width:420px){
+        #tcg-panel .tcg-settings label:has(>select){display:grid;grid-template-columns:minmax(0,1fr);gap:3px;margin:7px 0}
+        #tcg-panel .tcg-settings select{width:100%}
+      }
       #tcg-panel [hidden]{display:none!important}
       #tcg-panel .tcg-next{margin:8px 0;padding:9px 11px;background:#192c3c;border-radius:8px;border-inline-start:3px solid #8eb0c9}
       #tcg-panel .tcg-next-meta{font-size:12px;font-weight:700;letter-spacing:.045em;color:#b9e7ff}
@@ -1550,7 +1567,7 @@
       if(!e.isTrusted||!active())return;
       update(); lastMark?.scrollIntoView({block:'center'});
     });
-    settings=make('details'); scheme=make('summary','Settings'); settings.append(scheme);
+    settings=make('details'); settings.className='tcg-settings'; scheme=make('summary','Settings'); settings.append(scheme);
     enableLabel=make('label','Enable one-click for this session');
     enable=make('input'); enable.type='checkbox'; enable.style.minHeight='auto';
     enableLabel.prepend(enable);
@@ -1581,7 +1598,7 @@
     meritHelp=make('p');meritHelp.hidden=true;
     extraWrap=make('div');
     pinHelp=make('p','Override the suggestion with a verified native action on this page.');
-    settings.append(label,strategyLabel,meritLabel,meritHelp,extraWrap,pinHelp,pinList);
+    settings.append(enableLabel,label,strategyLabel,meritLabel,meritHelp,extraWrap,pinHelp,pinList);
     const layout=make('div');layout.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
     findMerit=make('button','Show Merit target'); findMerit.type='button'; findMerit.hidden=true;
     findMerit.addEventListener('click',e=>{
@@ -1612,7 +1629,7 @@
     meritSummary=make('p'); meritSummary.className='tcg-merit-status';
     meritSummary.id='tcg-merit-status';
     const actions=make('div'); actions.className='tcg-actions';
-    enableLabel.className='tcg-opt';
+    enableLabel.className='tcg-opt tcg-session-toggle';
     pigRiskLabel=make('label','Allow risky Pig Rustler attempts on this page');
     pigRiskLabel.hidden=true;
     pigRiskInput=make('input');pigRiskInput.type='checkbox';pigRiskInput.style.minHeight='auto';
@@ -1692,7 +1709,7 @@
     nextMeta=make('span');nextMeta.className='tcg-next-meta';
     nextHeadline=make('strong');card.append(nextMeta,nextHeadline,status);
     const help=make('details');help.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources);
-    settings.append(enableLabel,pigRiskLabel,help);
+    settings.append(pigRiskLabel,help);
     panel.append(title,actions,compactDo,compactMerit,settings);
   }
   const actionOverlay='#tcg-panel,dialog,[role="dialog"],[aria-modal="true"]';
@@ -1759,7 +1776,7 @@
     // Same-target disabled/ambiguous rows remain evidence; they cannot be
     // forwarded or treated as distinct verified choices.
     const stageConflicts=['cardskimming','burglary','cracking'].includes(key);
-    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti';
+    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti'||key==='pickpocketing';
     const inspected=passportOnly||preserveDisabled?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
@@ -1785,6 +1802,11 @@
       const first=heading?.firstElementChild;
       const head=heading && (usePrimary||heading.matches('h3,h4,[role="heading"]')?heading:(first&&owned(first)?first:null));
       let label=foregroundText(head,row,scope).trim();
+      const pocketHeader=key==='pickpocketing'&&!usePrimary&&heading?.matches('[class^="titleAndProps"],[class*=" titleAndProps"]')&&head===first;
+      if(pocketHeader){
+        const mark=pocketTitleWithTimer(label);
+        if(mark)label=mark;
+      }
       if((key==='graffiti'||key==='shoplifting')&&usePrimary&&first&&owned(first)){
         // Ignore extra native heading text only when the first cell names a
         // known district or store and no second cell names a different one.
@@ -1831,6 +1853,24 @@
           normalize(e.getAttribute('aria-label'))==='notoriety'&&e.getAttribute('role')==='progressbar'&&
           /^(?:100|\d{1,2})(?:\.\d+)?$/.test(e.getAttribute('aria-valuenow')||'')
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
+      if(pocketHeader){
+        // Pickpocketing Sorter documents a physical-props tooltip button.
+        // Read it only in this title group; never treat it as an attempt.
+        const propButton='button[class^="physicalPropsButton__"],button[class*=" physicalPropsButton__"]';
+        const physical=heading.children[1];
+        const widgets=[...heading.querySelectorAll(propButton)].filter(el=>
+          el.closest(scope)===row&&visible(el)&&!el.closest(actionOverlay)&&!isCommit(el));
+        if(widgets.length>1||widgets.length===1&&!(physical?.contains(widgets[0])))continue;
+        const readings=[];
+        if(physical&&owned(physical))readings.push(foregroundText(physical,row,scope));
+        if(widgets.length){
+          readings.push(foregroundText(widgets[0],row,scope),widgets[0].getAttribute('aria-label'));
+        }
+        const builds=new Set(readings.map(pocketPhysicalBuild).filter(Boolean));
+        if(builds.size>1)continue;
+        const build=builds.values().next().value;
+        if(build)cues.push('build: '+build);
+      }
       if(key==='bootlegging'&&action==='copy dvds'){
         // Lazy Crimes documents the unpacked-blank widget, not inventory stock.
         // Only the current Copy row can supply it. Never click the stock widget.
@@ -1902,6 +1942,9 @@
     const passportWork=passportOnly?all.filter(c=>normalize(c.label)==='passport'&&
       ['continue forgery','work on forgery'].includes(c.action)):[];
     const ambiguousPassport=passportWork.length>1;
+    // Ordinary Pickpocketing and its pins must not see ambiguous same-name controls.
+    // Named Merit routes need the full list to explain why a target is ambiguous.
+    if(key==='pickpocketing'&&!pocketMerit)return all.filter(c=>counts.get(signature(c))===1);
     if(preserveVenueConflicts||preserveDisabled)return all; // let exact-target ranking see conflicts
     return all.filter(c=>counts.get(signature(c))===1).map(c=>
       deadBodyRows.size>1&&normalize(c.label)==='dead body'?{...c,ambiguousJob:true}:
@@ -2150,8 +2193,15 @@
   window.addEventListener('blur',()=>{gesture=null;clearMark();});
   window.addEventListener('focus',schedule);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();else schedule();});
-  new MutationObserver(records=>{
-    if(records.some(r=>!panel?.contains(r.target)))schedule();
-  }).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,
-    attributeFilter:['disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','aria-pressed','aria-selected']});
+  // PDA can override document-end. Defer only observation, not the trusted-input gate.
+  function observeCrimePage(){
+    const body=document.body;
+    if(!body)return;
+    new MutationObserver(records=>{
+      if(records.some(r=>!panel?.contains(r.target)))schedule();
+    }).observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
+      attributeFilter:['disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','aria-pressed','aria-selected']});
+  }
+  if(document.body)observeCrimePage();
+  else document.addEventListener('DOMContentLoaded',observeCrimePage,{once:true});
 })();
