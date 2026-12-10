@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.45
+// @version      0.13.0-beta.46
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.45';
+  const BUILD_VERSION='0.13.0-beta.46';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -272,7 +272,11 @@
       const m=normalize(label).match(/^notoriety(?::| is)? (\d{1,3}(?:\.\d+)?)%$/);
       return m&&Number(m[1])<=100?Number(m[1]):null;
     };
-    const values=[...new Set(cues.map(parse).filter(n=>n!==null))];
+    // A displayed but unreadable measurement cannot corroborate a lower
+    // reading. Ignore generic labels such as "Notoriety meter", not bad values.
+    const readings=cues.map(normalize).filter(label=>/^notoriety(?:\s*:|\s+is\b|\s+[-+.\d])/.test(label)).map(parse);
+    if(readings.includes(null))return null;
+    const values=[...new Set(readings)];
     if(nativeLabels.length===0)return values.length===1?values[0]:null;
     if(nativeLabels.length!==1)return null;
     const native=normalize(nativeLabels[0])==='no notoriety'?0:parse(nativeLabels[0]);
@@ -996,9 +1000,10 @@
     }
     // Prefer a verified paid commit before selecting a method on a different job.
     const setup=[];
-    let debrisNeedsTool=false,selectionConflict=false;
+    let debrisNeedsTool=false,selectionConflict=false,jobConflict=false;
     for(const [job,options] of order){
       const method=disposalPreference[job], cost=disposalCost[method];
+      if(options.some(c=>c.ambiguousDisposalJob)){jobConflict=true;continue;}
       if(honor&&options.some(c=>c.ambiguousJob))continue;
       const debris=job==='building debris';
       if(debris&&options.some(c=>c.ambiguousDebrisJob))continue;
@@ -1034,6 +1039,8 @@
     }
     if(honor)return decision('unknown','No verified Dead Body action',
       'Only the exact Dead Body job and its Dissolve method qualify. Check the job and supplies in Torn; no other job will be chosen.');
+    if(jobConflict)return decision('manual','Choose the exact job in Torn',
+      'Multiple visible jobs share the same name. Choose the correct job directly in Torn.');
     if(selectionConflict)return decision('unknown','Check the selected method',
       'The method is not selected, but a matching paid button is showing. Review this job in Torn.');
     if(debrisNeedsTool)return decision('unknown','Check the Building Debris job',
@@ -1929,7 +1936,7 @@
   }
   function scanVisibleActions(root,key,slot){
     const all=[];
-    const deadBodyRows=new Set(), debrisRows=new Set();
+    const disposalRows=new Map();
     const preserveVenueConflicts=key==='graffiti'||key==='shoplifting';
     const passportOnly=slot==='merit'&&key==='forgery'&&currentSettings.merit==='papers-please';
     const preserveRewardConflicts=key==='arson'||key==='scamming';
@@ -2091,7 +2098,12 @@
       if (key==='shoplifting'&&!Object.prototype.hasOwnProperty.call(shopSystems,normalShop(label)))continue;
       if(key==='disposal'){
         if(!row)continue;
-        if(simple==='building debris')debrisRows.add(row);
+        // Record visible job rows before filtering disabled controls. Do not
+        // let a method from one same-name job corroborate a different job.
+        if(Object.hasOwn(disposalPreference,simple)){
+          if(!disposalRows.has(simple))disposalRows.set(simple,new Set());
+          disposalRows.get(simple).add(row);
+        }
         if(!enabled(n))continue;
       }
       const busy=!!n.closest('[aria-busy="true"]');
@@ -2117,7 +2129,6 @@
       const labelText=normalize(n.getAttribute('aria-label')||n.textContent||n.getAttribute('title'));
       const cost=(native?/, (\d{1,2}) nerve$/:/ \((\d{1,2}) (?:nerve|n)\)$/).exec(labelText)?.[1];
       if(key==='disposal'&&!row)continue;
-      if(key==='disposal'&&normalize(label)==='dead body')deadBodyRows.add(row);
       all.push({...candidate,...(key==='disposal'&&native?{method:native.method,methodSelected:native.methodSelected}:{}),
         ...(workUnavailable?{workUnavailable:true}:{}),
         nerve:native?.setup?0:cost===undefined?null:Number(cost),nativeCommit:Boolean(native)&&!workUnavailable&&!unavailableControl&&!busy});
@@ -2131,12 +2142,11 @@
     // Ordinary Pickpocketing and its pins must not see ambiguous same-name controls.
     // Named Merit routes need the full list to explain why a target is ambiguous.
     if(key==='pickpocketing'&&!pocketMerit)return all.filter(c=>counts.get(signature(c))===1);
+    if(key==='disposal')return all.map(c=>disposalRows.get(normalize(c.label))?.size>1?{...c,ambiguousDisposalJob:true}:c);
     if(preserveVenueConflicts||preserveDisabled)return all; // let exact-target ranking see conflicts
     // Keep duplicate sale evidence for the explicit sale/copy conflict check.
     return all.filter(c=>counts.get(signature(c))===1||
       (key==='bootlegging'&&c.action==='sell counterfeit dvds'&&normalizedStageTarget(c)==='sell counterfeit dvds')).map(c=>
-      deadBodyRows.size>1&&normalize(c.label)==='dead body'?{...c,ambiguousJob:true}:
-      debrisRows.size>1&&normalize(c.label)==='building debris'?{...c,ambiguousDebrisJob:true}:
       ambiguousPassport&&normalize(c.label)==='passport'?{...c,ambiguousPassport:true}:c);
   }
   function choose(host,key,slot,list=visibleActions(host,key,slot)) {
