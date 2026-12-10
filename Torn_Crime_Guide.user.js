@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.41
+// @version      0.13.0-beta.42
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.41';
+  const BUILD_VERSION='0.13.0-beta.42';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1545,6 +1545,7 @@
   const trimSettings=()=>route(new URL(location.href));
   const levels=new Map();
   let pigRisk=false;
+  let clearDiagnostics=()=>{};
   let lastMark=null, lastMeritMark=null, findMerit, panel, status, advice, selector, docs, title, skillInput,
     go, meritGo, meritSummary, compactDo, compactMerit, enable, pinList, enableLabel, pinHelp, nextHeadline, nextMeta, settings, scheme, strategyControl, extraWrap, meritControl, meritHelp, pigRiskLabel, pigRiskInput, guideLink, armed=false, timer=null, rendered='', pinned=null, displayed=Object.create(null), pinnedChoices=[],
     gesture=null, authorized=true, inClick=false, lastAction=-Infinity, handoff='', handoffSlot='do', observedRoute=null;
@@ -1778,7 +1779,44 @@
     const card=make('div');card.className='tcg-next';
     nextMeta=make('span');nextMeta.className='tcg-next-meta';
     nextHeadline=make('strong');card.append(nextMeta,nextHeadline,status);
-    const help=make('details');help.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources);
+    const diagnostics=make('details');diagnostics.append(make('summary','Troubleshoot a gray button'));
+    const copyReport=make('button','Copy diagnostics');copyReport.type='button';
+    const report=make('textarea');report.readOnly=true;report.hidden=true;report.rows=6;
+    report.setAttribute('aria-label','Sanitized diagnostics');
+    report.style.cssText='box-sizing:border-box;width:100%;max-width:100%;margin-top:.5rem';
+    const reportStatus=make('p');reportStatus.setAttribute('role','status');
+    diagnostics.append(make('p','Shares only the build, crime, and button checks. Nothing is sent automatically.'),copyReport,report,reportStatus);
+    const resetDiagnostics=()=>{report.hidden=true;report.value='';setText(reportStatus,'');};
+    clearDiagnostics=()=>{diagnostics.open=false;resetDiagnostics();};
+    diagnostics.addEventListener('toggle',()=>{if(!diagnostics.open)resetDiagnostics();});
+    settings.addEventListener('toggle',()=>{if(!settings.open)clearDiagnostics();});
+    copyReport.addEventListener('click',async e=>{
+      if(!e.isTrusted||!active()||!diagnostics.open||!settings.open||!panel?.contains(copyReport))return;
+      const key=trimSettings(),snapshotRoute=routeNow(),host=anchor();
+      if(!key||key!==rendered||snapshotRoute!==observedRoute||!visible(host)||modalOpen())return;
+      const {invalid:invalidSkill}=checkSkillInput(skillInput);
+      const rows=visibleActions(host,key);
+      const reportLines=[
+        'Torn Crime Guide '+BUILD_VERSION,
+        'Crime: '+key,
+        'Guide one-click: '+(authorized?'on':'off'),
+        'Skill entry: '+(invalidSkill?'invalid':skillInput.value?'entered':'blank'),
+        'Recognized rows: '+Math.min(100,rows.length)+(rows.length>100?'+':''),
+        'Exact native rows: '+Math.min(100,rows.filter(row=>row.nativeCommit===true).length),
+        'Native attempt buttons: '+nativeAttemptState(host,key),
+        'Do: '+(go.disabled?'blocked':'ready'),
+        'Merit: '+(!currentSettings.merit?'off':meritGo.disabled?'blocked':'ready')
+      ];
+      const payload=reportLines.join('\n');
+      report.value=payload;report.hidden=false;
+      setText(reportStatus,'Select the text to copy it manually.');
+      try{
+        await navigator.clipboard.writeText(payload);
+        if(routeNow()===snapshotRoute&&report.value===payload&&!report.hidden)
+          setText(reportStatus,'Copied. Share it only if you want help finding the issue.');
+      }catch(_){/* Keep the selectable text available if the browser cannot copy. */}
+    });
+    const help=make('details');help.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources,diagnostics);
     settings.append(pigRiskLabel,help);
     panel.append(title,actions,compactDo,compactMerit,settings);
   }
@@ -1822,14 +1860,22 @@
   }
   // Read-only troubleshooting. These signals never loosen eligibility, and
   // only a fixed message is displayed, never DOM labels or account details.
-  function emptyActionHint(root,key){
+  function nativeAttemptState(root,key){
     const commits=[...root.querySelectorAll('button')].filter(n=>
       isCommit(n)&&visible(n)&&!n.closest(actionOverlay));
-    if(!commits.length)return 'No visible Torn attempt button was recognized on this page.';
+    if(!commits.length)return 'none-visible';
     const ready=commits.filter(n=>enabled(n)&&!n.closest('[aria-busy="true"]'));
-    if(!ready.length)return 'Torn shows attempt buttons, but none are enabled yet.';
-    if(!ready.some(n=>nativeCommitOf(n,key)))return 'A Torn attempt button is visible, but its action or Nerve cost could not be verified.';
-    return 'A Torn attempt button was recognized, but its target could not be verified.';
+    if(!ready.length)return 'disabled-or-busy';
+    if(!ready.some(n=>nativeCommitOf(n,key)))return 'action-or-cost-unknown';
+    return 'exact-enabled';
+  }
+  function emptyActionHint(root,key){
+    return ({
+      'none-visible':'No visible Torn attempt button was recognized on this page.',
+      'disabled-or-busy':'Torn shows attempt buttons, but none are enabled yet.',
+      'action-or-cost-unknown':'A Torn attempt button is visible, but its action or Nerve cost could not be verified.',
+      'exact-enabled':'A Torn attempt button was recognized, but its target could not be verified.'
+    })[nativeAttemptState(root,key)];
   }
   function selectedScamHint(host){
     const scope='.scamming-root';
@@ -2155,6 +2201,7 @@
     // A SPA can change history without emitting popstate or hashchange.
     if(observedRoute!==currentRoute){
       observedRoute=currentRoute;pinned=null;handoff='';gesture=null;pigRisk=false;
+      if(typeof clearDiagnostics==='function')clearDiagnostics();
     }
     const key=route(new URL(location.href));
     if(!key||!active()||!armed){clear(); return;}
