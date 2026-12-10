@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.43
+// @version      0.13.0-beta.44
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.43';
+  const BUILD_VERSION='0.13.0-beta.44';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -556,16 +556,25 @@
     const blocked=cues=>hasAnyStageCue(cues,['locked','unavailable','cooldown','on cooldown','closed',
       'slot closed','location closed','action unavailable','not enough nerve','busy','temporarily unavailable']);
     if(key==='bootlegging'){
+      const hits=byAction('sell counterfeit dvds');
+      const stockLabels=['finished stock','finished dvds','dvds in stock'];
+      const exactSales=hits.filter(row=>normalizedStageTarget(row)==='sell counterfeit dvds');
+      const saleConflict=exactSales.length>1 && (goal==='sell'||exactSales.some(row=>{
+        const stock=stageCount(bootSkimCues(row),stockLabels);
+        return !stock.known||stock.value>=stockMin;
+      }));
+      if(saleConflict)return {...phaseMessage('manual','Multiple Sell controls',
+        'No verified sale control can be isolated. Review Sell in Torn before copying more DVDs.'),
+        compactReason:'Multiple Sell controls are visible. No verified sale control can be isolated. Review Sell in Torn.'};
       if(goal==='progress'){
         const stocked=bootSkimGuidance(key,relevant,{...settings,goal:'sell'},skill);
         if(stocked.choice)return stocked;
       }
       if(goal==='sell'){
-        const hits=byAction('sell counterfeit dvds');
         return lookup(hits,(row,cues)=>{
           const title='Sell counterfeit DVDs · 5 Nerve';
           if(blocked(cues))return no(title,'Torn shows a restriction on this sale.');
-          const finished=stageCount(cues,['finished stock','finished dvds','dvds in stock']);
+          const finished=stageCount(cues,stockLabels);
           if(normalizedStageTarget(row)!=='sell counterfeit dvds'||row.nerve!==5||!finished.known)
             return unknown(title,'Check the exact sale control and visible finished stock. Queued production does not count.');
           if(finished.value<stockMin)return no(title,'Finished stock is below your '+stockMin+'-DVD sale minimum. Queued DVDs do not count.');
@@ -927,10 +936,16 @@
       if(skill>=50)priorities.push('travel visa');
     }
     if(!passportOnly)priorities.push("driver's license",'parking permit');
+    let startOnHold=false;
     for(const project of priorities){
       const starts=rows.filter(r=>r.action==='begin forgery'&&r.nerve===0&&projectName(r.label)===project);
       if(starts.length!==1)continue;
       const c=starts[0], cues=(c.cues||[]).map(normalize);
+      // A ready badge can linger while Torn reports a tool or materials hold.
+      // Apply the same veto to normal progression and the Passport honor.
+      if(blockedShortcut(c)||cues.some(x=>/^(?:status: )?(?:step pending|wait(?:ing)? for .+|blocked|(?:.+ )?(?:tool|printer|supplies|materials) (?:missing|not ready|in use|busy|unavailable|assigned to another project))[.!]?$/.test(x))){
+        startOnHold=true;continue;
+      }
       if(cues.includes('no active project')&&
          (!passportOnly||(shortcutAllowed('forgery',c,c)&&
            !cues.some(x=>/^(?:status: )?(?:risky step|dangerous step|warning: risky step|uncertain step|project complete|finished|abandoned|supplies not ready|materials not ready)[.!]?$/.test(x))))&&
@@ -938,6 +953,7 @@
          !cues.some(x=>/^(?:status: )?(?:in progress|active project|project in progress|busy|locked|limit reached|project limit reached|supplies missing|missing (?:required )?.+|cooldown)(?:[.!]|: .+)?$/.test(x)))
         return make('ready','Begin · '+c.label,'This project matches the selected approach and has visible supplies. The paid work needs a fresh press.',c);
     }
+    if(startOnHold)return make('not-ready','Project start is on hold','Torn shows a hold or unavailable supplies or tools. Check the current project before starting.');
     if(passportOnly)return make('manual','No verified Passport action','Check the exact Passport slot and its required supplies in Torn. No other project will be started.');
     if(rows.some(r=>r.action==='begin forgery'&&r.nerve===0))
       return make('manual','Start a project in Torn','No empty slot with verified supplies matched your strategy. Work on an existing project or start one in Torn.');
@@ -2114,7 +2130,9 @@
     // Named Merit routes need the full list to explain why a target is ambiguous.
     if(key==='pickpocketing'&&!pocketMerit)return all.filter(c=>counts.get(signature(c))===1);
     if(preserveVenueConflicts||preserveDisabled)return all; // let exact-target ranking see conflicts
-    return all.filter(c=>counts.get(signature(c))===1).map(c=>
+    // Keep duplicate sale evidence for the explicit sale/copy conflict check.
+    return all.filter(c=>counts.get(signature(c))===1||
+      (key==='bootlegging'&&c.action==='sell counterfeit dvds'&&normalizedStageTarget(c)==='sell counterfeit dvds')).map(c=>
       deadBodyRows.size>1&&normalize(c.label)==='dead body'?{...c,ambiguousJob:true}:
       debrisRows.size>1&&normalize(c.label)==='building debris'?{...c,ambiguousDebrisJob:true}:
       ambiguousPassport&&normalize(c.label)==='passport'?{...c,ambiguousPassport:true}:c);
