@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.40
+// @version      0.13.0-beta.41
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.40';
+  const BUILD_VERSION='0.13.0-beta.41';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -402,11 +402,17 @@
   const districtKey=value=>normalize(value).replace(/\u2010|\u2011|\u2013/g,'-')
     .replace(/^spray paint (?:the )?/,'').replace(/^spray (?:the )?/,'')
     .replace(/^red light district$/,'red-light district');
+  function reputationTagCount(row){
+    // The same strict evidence drives both the progress readout and Merit.
+    // One valid count does not rescue a malformed or conflicting same-row count.
+    const count=stageCount([...bootSkimCues(row)],['reputation tags']);
+    return count.known?count.value:null;
+  }
   function urbanLegendStatus(rows){
     let full=0, below=0, unknown=0;
     for(const district of districtOptions){
       const matches=rows.filter(c=>['spray','spray paint','tag'].includes(c.action)&&districtKey(c.label)===districtKey(district));
-      const tags=matches.length===1?numberCue(matches[0],'reputation tags'):null;
+      const tags=matches.length===1?reputationTagCount(matches[0]):null;
       if(tags===null)unknown++;
       else if(tags>=500)full++;
       else below++;
@@ -944,7 +950,8 @@
   // Torn's in-game method choices and costs; no fallback to an undocumented option.
   const disposalCost={abandon:6,bury:8,burn:10,sink:12,dissolve:14};
   const disposalPreference={
-    'broken appliance':'sink','biological waste':'sink','body part':'dissolve',
+    // Torn's Disposal wiki lists Sink for Building Debris; the player guide prefers it.
+    'building debris':'sink','broken appliance':'sink','biological waste':'sink','body part':'dissolve',
     'dead body':'dissolve',documents:'burn',firearm:'sink',firearms:'sink',
     'general waste':'bury','industrial waste':'sink','murder weapon':'sink',
     'old furniture':'burn',vehicle:'sink'
@@ -971,9 +978,12 @@
     }
     // Prefer a verified paid commit before selecting a method on a different job.
     const setup=[];
+    let debrisNeedsTool=false;
     for(const [job,options] of order){
       const method=disposalPreference[job], cost=disposalCost[method];
       if(honor&&options.some(c=>c.ambiguousJob))continue;
+      const debris=job==='building debris';
+      if(debris&&options.some(c=>c.ambiguousDebrisJob))continue;
       const candidates=options.filter(c=>c.nativeCommit===true&&(!honor||c.button));
       const commits=candidates.filter(c=>c.action==='dispose');
       const selectors=candidates.filter(c=>c.action==='select '+method);
@@ -982,11 +992,18 @@
       const acidMissing=c=>c.cues?.some(s=>/^(?:status: )?(?:(?:missing|no|not enough) (?:hydrochloric )?acid|(?:hydrochloric )?acid(?::)? (?:missing|unavailable|required but unavailable))\b/i.test(normalize(s)));
       if(honor&&options.some(c=>blocked(c)||blockedShortcut(c)||acidMissing(c)))continue;
       const commit=commits[0],selector=selectors[0];
+      const wheelbarrow=c=>knownSupply(bootSkimCues(c),
+        ['wheelbarrow available','wheelbarrow owned','wheelbarrow: available','wheelbarrow: owned'],
+        ['wheelbarrow missing','missing wheelbarrow','no wheelbarrow','wheelbarrow unavailable','wheelbarrow: missing','wheelbarrow: unavailable'],
+        ['wheelbarrow','wheelbarrows owned'])==='yes';
+      if(debris&&(commit||selector)&&options.some(c=>blocked(c)||blockedShortcut(c)||!wheelbarrow(c))){
+        debrisNeedsTool=true;continue;
+      }
       if(commit&&!blocked(commit)&&commit.nerve===cost){
         const methods=new Set((commit.cues||[]).map(s=>/^selected method: (abandon|bury|burn|sink|dissolve)$/.exec(normalize(s))?.[1]).filter(Boolean));
         const exact=(methods.size===1&&methods.has(method)&&(!commit.method||commit.method===method))||
            (methods.size===0&&commit.method===method);
-        if(exact&&honor&&selector?.methodSelected===false)continue;
+        if(exact&&(honor||debris)&&selector?.methodSelected===false)continue;
         if(exact)return honor?
           decision('ready','Dissolve · '+commit.label,'This attempt costs 14 nerve and consumes Hydrochloric Acid. Torn determines the outcome.',commit):
           decision('ready','Dispose · '+commit.label,'The active game button matches the selected method and nerve cost.',commit);
@@ -999,6 +1016,8 @@
     }
     if(honor)return decision('unknown','No verified Dead Body action',
       'Only the exact Dead Body job and its Dissolve method qualify. Check the job and supplies in Torn; no other job will be chosen.');
+    if(debrisNeedsTool)return decision('unknown','Check the Building Debris job',
+      'Confirm the Wheelbarrow and current availability on this same job in Torn.');
     return decision('manual','Choose and review in Torn','No matching method selection or separate enabled commit could be verified on this screen.');
   }
   // Read-only decision helpers. Deliberately not used by the native action allowlist.
@@ -1262,7 +1281,7 @@
         known.has(districtKey(c.label))&&paintSignals(c.cues));
       let wanted=district?eligible.filter(c=>districtKey(c.label)===districtKey(district)):eligible;
       if(goal==='reputation'){
-        const near=wanted.map(c=>({c,tags:numberCue(c,'reputation tags')}))
+        const near=wanted.map(c=>({c,tags:reputationTagCount(c)}))
           .filter(x=>Number.isSafeInteger(x.tags)&&x.tags>=0&&x.tags<500)
           .sort((a,b)=>b.tags-a.tags);
         return near[0]?.c??null;
@@ -1477,7 +1496,11 @@
     computedStyle(n).pointerEvents!=='none';
   const routeNow=()=>location.pathname+location.search+location.hash;
   const isCommit=button=>button.matches('button.commit-button, button[class^="commitButton___"], button[class*=" commitButton___"]');
-  const methodChip=button=>button.matches('button[class*="methodButton___"]')&&!button.matches('[class*="methodButtonDummy"]')&&!isCommit(button);
+  // A collapsed tablet methods section can mirror the real picker controls.
+  // Only the real picker can establish a disposable method or selected state.
+  const methodChip=button=>button.matches('button[class*="methodButton___"]')&&
+    !button.matches('[class*="methodButtonDummy"]')&&
+    !button.closest('[class^="tabletMethodsSection"],[class*=" tabletMethodsSection"]')&&!isCommit(button);
   const nativeCommitOf=(button,key)=>observedCrimeControl(button.getAttribute('aria-label'),key,isCommit(button));
   function disposalOption(button){
     if(!methodChip(button))return null;
@@ -1837,7 +1860,7 @@
   }
   function scanVisibleActions(root,key,slot){
     const all=[];
-    const deadBodyRows=new Set();
+    const deadBodyRows=new Set(), debrisRows=new Set();
     const preserveVenueConflicts=key==='graffiti'||key==='shoplifting';
     const passportOnly=slot==='merit'&&key==='forgery'&&currentSettings.merit==='papers-please';
     const preserveRewardConflicts=key==='arson'||key==='scamming';
@@ -1851,7 +1874,7 @@
     // forwarded or treated as distinct verified choices.
     const stageConflicts=['cardskimming','burglary','cracking'].includes(key);
     const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti'||key==='pickpocketing';
-    const inspected=passportOnly||preserveDisabled?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
+    const inspected=passportOnly||preserveDisabled||key==='disposal'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
       const action=actionOf(n,key);if(!action)continue;
@@ -1876,6 +1899,21 @@
       const first=heading?.firstElementChild;
       const head=heading && (usePrimary||heading.matches('h3,h4,[role="heading"]')?heading:(first&&owned(first)?first:null));
       let label=foregroundText(head,row,scope).trim();
+      if(key==='disposal'&&usePrimary&&heading?.firstChild?.nodeType===3){
+        // Disposal's desktop/PDA type section can put the job in a leading
+        // text node before nested item widgets. Verify the same-row title only.
+        const ownTitle=heading.firstChild.nodeValue.trim();
+        if(normalize(ownTitle)==='building debris'){
+          const competing=[...heading.childNodes].slice(1).some(node=>{
+            const text=node.nodeType===3?node.nodeValue:
+              node.nodeType===1&&owned(node)?foregroundText(node,row,scope):'';
+            const name=normalize(text);
+            return name!=='building debris'&&Object.hasOwn(disposalPreference,name);
+          });
+          if(competing)continue;
+          label=ownTitle;
+        }
+      }
       const pocketHeader=key==='pickpocketing'&&!usePrimary&&heading?.matches('[class^="titleAndProps"],[class*=" titleAndProps"]')&&head===first;
       if(pocketHeader){
         const mark=pocketTitleWithTimer(label);
@@ -1982,6 +2020,11 @@
       if (['searchforcash','graffiti','pickpocketing','shoplifting','burglary','disposal','cracking','forgery','scamming'].includes(key) && !label) continue;
       if (key==='searchforcash'&&!cashNames.has(simple))continue;
       if (key==='shoplifting'&&!Object.prototype.hasOwnProperty.call(shopSystems,normalShop(label)))continue;
+      if(key==='disposal'){
+        if(!row)continue;
+        if(simple==='building debris')debrisRows.add(row);
+        if(!enabled(n))continue;
+      }
       const busy=!!n.closest('[aria-busy="true"]');
       const passportControl=passportOnly&&normalize(label)==='passport'&&
         ['begin forgery','continue forgery','work on forgery'].includes(action);
@@ -2022,6 +2065,7 @@
     if(preserveVenueConflicts||preserveDisabled)return all; // let exact-target ranking see conflicts
     return all.filter(c=>counts.get(signature(c))===1).map(c=>
       deadBodyRows.size>1&&normalize(c.label)==='dead body'?{...c,ambiguousJob:true}:
+      debrisRows.size>1&&normalize(c.label)==='building debris'?{...c,ambiguousDebrisJob:true}:
       ambiguousPassport&&normalize(c.label)==='passport'?{...c,ambiguousPassport:true}:c);
   }
   function choose(host,key,slot,list=visibleActions(host,key,slot)) {
