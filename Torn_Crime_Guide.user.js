@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.47
+// @version      0.13.0-beta.48
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.47';
+  const BUILD_VERSION='0.13.0-beta.48';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -443,7 +443,7 @@
     if(!shortcutAllowed('shoplifting',c,c))return 'The Jewelry Store action must be enabled and clearly cost 4 nerve.';
     // A generic star does not tell us which unique is still available.
     // https://wiki.torn.com/wiki/Shoplifting#Jewelry_Store
-    return 'The conditions match, but the unique indicator does not identify the Cluster Ring. A manual attempt can yield a different reward.';
+    return 'The conditions match, but the star does not identify the Cluster Ring. A manual attempt can yield a different reward.';
   }
   function shopPick(rows,{mode,goal,maxNotoriety},skill){
     const cap=Math.min(maxNotoriety??99,[29,59,99][mode]);
@@ -575,6 +575,14 @@
       if(goal==='progress'){
         const stocked=bootSkimGuidance(key,relevant,{...settings,goal:'sell'},skill);
         if(stocked.choice)return stocked;
+        if(exactSales.length===1){
+          const stock=stageCount(bootSkimCues(exactSales[0]),stockLabels);
+          if(stock.invalid||stock.known&&stock.value>=stockMin){
+            const why=stock.invalid?'Finished stock cannot be verified. Review Sell in Torn before copying.':
+              'Finished stock meets your minimum. Review Sell before copying more DVDs.';
+            return {...phaseMessage('manual','Verify Sell in Torn',why),compactReason:why};
+          }
+        }
       }
       if(goal==='sell'){
         return lookup(hits,(row,cues)=>{
@@ -1557,6 +1565,8 @@
     if(isCommit(button)&&((key==='arson'&&/^collect, [0-9]{1,2} nerve$/.test(aria))||
       (key==='scamming'&&/^capitalize, [0-9]{1,2} nerve$/.test(aria))||
       (key==='cracking'&&/^crack, [0-9]{1,2} nerve$/.test(aria))))return aria.split(',')[0];
+    if(key==='bootlegging'&&isCommit(button)&&/^sell(?: counterfeit dvds)?, [0-9]{1,2} nerve$/.test(aria))
+      return 'sell counterfeit dvds';
     const matches=(aria?[aria]:text?[text]:[normalize(button.getAttribute('title'))])
       .map(s=>s.match(verbs[key])?.[1]).filter(Boolean);
     return matches[0]||null;
@@ -1950,16 +1960,19 @@
     // Keep visible aliases as conflict evidence for exact Search honors.
     const searchMerit=slot==='merit'&&key==='searchforcash'&&['shore-thing','spoiled-rotten'].includes(currentSettings.merit);
     const notoriousMerit=slot==='merit'&&key==='shoplifting'&&currentSettings.merit==='notorious';
+    const crownMerit=slot==='merit'&&key==='shoplifting'&&currentSettings.merit==='crown-jewel';
     const zeroLiabilityMerit=slot==='merit'&&key==='cardskimming'&&currentSettings.merit==='zero-liability';
     const lineOfCreditMerit=slot==='merit'&&key==='cardskimming'&&currentSettings.merit==='line-of-credit';
     // Same-target disabled/ambiguous rows remain evidence; they cannot be
     // forwarded or treated as distinct verified choices.
     const stageConflicts=['cardskimming','burglary','cracking'].includes(key);
-    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti'||key==='pickpocketing';
-    const inspected=passportOnly||preserveDisabled||key==='disposal'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
+    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||crownMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti'||key==='pickpocketing';
+    const inspected=passportOnly||preserveDisabled||key==='disposal'||key==='bootlegging'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
       const action=actionOf(n,key);if(!action)continue;
+      const bootSale=key==='bootlegging'&&action==='sell counterfeit dvds';
+      if(key==='bootlegging'&&!bootSale&&!enabled(n))continue;
       // Community-documented Torn DOM contract; generated CSS suffixes vary.
       // Search buttons and density belong to the SAME section. Never borrow a
       // neighboring tile's label or % when the current markup is ambiguous.
@@ -2116,9 +2129,9 @@
       const passportControl=passportOnly&&normalize(label)==='passport'&&
         ['begin forgery','continue forgery','work on forgery'].includes(action);
       const workUnavailable=passportControl&&(busy||!enabled(n));
-      if(busy&&(preserveVenueConflicts||preserveRewardConflicts))cues.push('status: busy');
-      const unavailableControl=preserveDisabled&&(busy||!enabled(n));
-      if((busy||passportOnly&&!enabled(n))&&!passportControl&&!preserveVenueConflicts&&!preserveDisabled)continue;
+      if(busy&&(preserveVenueConflicts||preserveRewardConflicts||bootSale))cues.push('status: busy');
+      const unavailableControl=(preserveDisabled||bootSale)&&(busy||!enabled(n));
+      if((busy||passportOnly&&!enabled(n))&&!passportControl&&!preserveVenueConflicts&&!preserveDisabled&&!bootSale)continue;
       const publicUnique=evidence('[aria-label],[title]')
         .some(e=>[e.getAttribute('aria-label'),e.getAttribute('title')].map(normalize).includes('unique outcome available'));
       const tide=slot==='merit'&&key==='searchforcash'&&currentSettings.merit==='shore-thing'&&['beach','search the beach'].includes(normalize(label))?
@@ -2282,9 +2295,10 @@
     const slimMerit=!covered&&key==='pickpocketing'&&currentSettings.merit==='slim-pickings';
     const spoiledMerit=!covered&&key==='searchforcash'&&currentSettings.merit==='spoiled-rotten';
     const notoriousMerit=!covered&&key==='shoplifting'&&currentSettings.merit==='notorious';
+    const crownMerit=!covered&&key==='shoplifting'&&currentSettings.merit==='crown-jewel';
     const zeroLiabilityMerit=!covered&&key==='cardskimming'&&currentSettings.merit==='zero-liability';
     const lineOfCreditMerit=!covered&&key==='cardskimming'&&currentSettings.merit==='line-of-credit';
-    const meritList=shoreMerit||spoiledMerit||passportMerit||slimMerit||pigMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit?visibleActions(host,key,'merit'):undefined;
+    const meritList=shoreMerit||spoiledMerit||passportMerit||slimMerit||pigMerit||notoriousMerit||crownMerit||zeroLiabilityMerit||lineOfCreditMerit?visibleActions(host,key,'merit'):undefined;
     const meritPick=covered||invalidSkill||!merit?.goal?null:choose(host,key,'merit',meritList);
     const venueAdvice=!covered&&!picked&&!pinned&&['searchforcash','pickpocketing','graffiti','shoplifting'].includes(key)?
       recommendedChoice(key,list,config,skill):null;
@@ -2321,13 +2335,13 @@
       pigMerit?(pigRustlerEvidence(meritList,pigRisk).reason||merit.reason):
       slimMerit?slimPickingsEvidence(meritList,currentSettings,skill).reason||merit.reason:
       spoiledMerit?spoiledRottenEvidence(meritList).reason||merit.reason:
-      key==='shoplifting'&&currentSettings.merit==='crown-jewel'?(crownJewelBlocker(list,skill)||merit.reason):
+      crownMerit?crownJewelBlocker(meritList,skill):
       lineOfCreditMerit?creditStatus+' '+merit.reason:
       zeroLiabilityMerit?zeroLiabilityEvidence(meritList,meritSettings,skill).reason+' '+merit.reason:
       passportMerit?(stageDecision(key,meritList,currentSettings,skill)?.reason||merit.reason):merit.reason;
     // Explain a gray Merit button where the player sees it. Keep longer
     // walkthroughs in Settings, and leave the normal Do decision alone.
-    const targetedMerit=shoreMerit||pigMerit||slimMerit||spoiledMerit||zeroLiabilityMerit||passportMerit;
+    const targetedMerit=shoreMerit||pigMerit||slimMerit||spoiledMerit||zeroLiabilityMerit||passportMerit||crownMerit;
     const urbanMode=key==='graffiti'&&currentSettings.merit==='urban-legend';
     const glance=urbanMode&&!covered&&!invalidSkill?
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
