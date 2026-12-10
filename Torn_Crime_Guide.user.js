@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.37
+// @version      0.13.0-beta.38
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.37';
+  const BUILD_VERSION='0.13.0-beta.38';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -282,7 +282,7 @@
     burglary:{"skill":"Breaking and Entering","extras":[["key-to-the-city","Key to the City","In Torn, successfully burgle all 34 distinct property types. Repeats do not count. Tap the art above the Burglary skill bar and scroll through the per-property success stats. Scouting alone does not count. Use ordinary Scout in the missing type's district; Focused Scout only lists types you have already completed. The last three types unlock at skill 100."],["homing","Homing","In Torn's scouting dropdown, pick a specific property type you have already burgled successfully, then manually press Locate (9 nerve). Ordinary Scout (3 nerve) does not count. The first Focused Scout is the trigger; you don\u2019t need to burglarize the new target."]]},
     hustling:{"skill":"Crowd Teaser","extras":[["tekkers","Tekkers","Max out each Torn game separately: Cornhole 7, Snail Racing 9, Find the Lady 11, Shell Game 12. Compare each Technique readout with its cap, not the cash amount, audience size or Hustling skill. Demo and Hype build interest, not Technique. Check the honor in Torn when all four are maxed."],["snake-oil","Snake Oil","Win $100,000 on a single in-game bet. This mode never places a bet."]]},
     disposal:{"skill":"Trash Bandit","extras":[["dissolving-agent","Dissolving Agent","Complete the exact Dead Body job with Dissolve in Torn. Selecting the method is free; committing costs 14 nerve and consumes Hydrochloric Acid. Success is not guaranteed.","progress"],["clean-slate","Clean Slate","Check the Disposal banner first: a hidden-jobs notice means clearing the visible jobs will not count. Finish every job before 00:00 Torn time. Any regular or critical fail rules out that day; check your Torn log, even if the job list is empty."]]},
-    cracking:{"skill":"Cryptographer","extras":[["overclocked","Overclocked","Check that your in-game rig is online and currently showing at least 2,500,000 MIPS. Use it for one manual Brute Force attempt (7 nerve), then check your Torn honors. A previous peak alone does not verify the award."],["character-assassination","Character Assassination","Make 250 successful character guesses. Don't count a completed password or every reveal as a successful guess."]]},
+    cracking:{"skill":"Cryptographer","extras":[["overclocked","Overclocked","Check that your in-game rig is online and currently showing at least 2,500,000 MIPS. Use it for one manual Brute Force attempt (7 nerve), then check your Torn honors. A previous peak alone does not verify the award."],["character-assassination","Character Assassination","Open the Cracking banner to check successful character guesses. The honor unlocks on your 250th correct guess. Brute Force reveals and the final 5-nerve Crack do not count."]]},
     forgery:{"skill":"Documented Success","extras":[["assembly-line","Assembly Line","At Forgery skill 25, prepare ten License Plate projects through Pressing. Then do Background Painting on each so all ten one-hour cooldowns overlap. Printing timers do not count. Budget 100 nerve from scratch or 50 after Pressing all ten, assuming no failures. Stop and check the honor in Torn; no need to finish the plates."],["papers-please","Papers Please","Finish a Passport in Torn. Merit uses only verified Passport steps. To start a new one, enter Forgery skill 75 or higher. Starting or partially finishing a Passport does not grant the honor.","progress"]]},
     scamming:{"skill":"Alpha Mail","extras":[["decepticon","Decepticon","In Torn, look at targets unlocked at Scamming skill 60 or 80 for a board showing all four cues. Respond to Temptation, Sensitivity, Concern and Hesitation within one successful scam attempt; don't combine progress from different targets. Seeing a cue or failing the attempt does not count. Check the award in Torn."],["grift-horse","Grift Horse","Earn at least $1 million from a single in-game payout. At Scamming skill 80, look for affluent Romance or Investment targets in Torn. A reward-zone label does not guarantee $1 million. Open the Scamming banner to check your highest payout and verify the honor in Torn."]]},
     arson:{"skill":"Hotshot","extras":[["arsonal","Arsonal","Use all 15 in-game igniters, accelerants and dampeners at least once. Keep track of the tools you've already used."],["cooking-with-gas","Cooking With Gas","Complete the in-game challenge to destroy a size-five target within 30 seconds. The script does not make timing or outcome claims."]]}
@@ -513,7 +513,7 @@
     return display+'This meets the quantity requirement, not proof of a successful sale.';
   }
   const normalizedStageTarget=row=>normalize(row.label).replace(/^sci[\u2010\u2011\u2013]fi$/,'sci-fi');
-  function bootSkimGuidance(key,members,settings={},skill=null){
+  function bootSkimGuidance(key,members,settings={},skill=null,forwardOnly=false){
     if(key!=='bootlegging'&&key!=='cardskimming')return null;
     const {goal,preferredSkimmer,stockMin,detailsMin}=settingsFor(key,settings);
     const relevant=Array.isArray(members)?members:[];
@@ -523,10 +523,14 @@
       // Duplicate actions with the same target are not distinguishable in the
       // foreground. A single "ready" row does not make the duplicate safe.
       const ambiguous = row => rows.filter(other=>normalizedStageTarget(other)===normalizedStageTarget(row)).length!==1;
-      const ready=evaluated.filter(([row,result])=>result?.choice && !ambiguous(row));
+      const matches=evaluated.filter(([row,result])=>result?.choice && !ambiguous(row));
+      const ready=forwardOnly&&key==='cardskimming'&&goal==='progress'?
+        matches.filter(([row])=>shortcutAllowed(key,row,row)):matches;
       if(ready.length===1)return ready[0][1];
       if(ready.length>1)return phaseMessage('manual','Choose in Torn','More than one action meets this goal. Choose the exact row yourself.');
       if(evaluated.some(([row,result])=>result?.choice&&ambiguous(row)))return phaseMessage('manual','Choose in Torn','Multiple rows use the same label, so their targets cannot be distinguished.');
+      if(matches.length&&!ready.length)
+        return phaseMessage('manual','Verify Recover in Torn','Recoverable device evidence is visible, but the enabled 4-nerve Recover control is not verified.');
       return evaluated.find(([,result])=>result?.state==='unknown')?.[1]||
         evaluated.find(([,result])=>result?.state==='not-ready')?.[1]||null;
     }
@@ -701,7 +705,7 @@
     return pinCrime(key)||c===recommended;
   }
   // Torn Wiki: https://wiki.torn.com/wiki/Burglary. Foreground advice only.
-  function burglaryStage(rows,settings={},skill=null){
+  function burglaryStage(rows,settings={},skill=null,forwardOnly=false){
     const aim=settingsFor('burglary',settings).goal;
     const make=(state,title,reason,choice=null)=>({state,title,reason,choice});
     const props=rows.map(row=>{
@@ -718,16 +722,20 @@
     const allowed=targets.filter(r=>r.label&&!/^(?:case|burglarize|scout|focused scout|target|unknown|sample target(?: \d+)?)$/.test(r.label)
       &&r.row.nerve===(casing?2:6)&&(casing?r.case&&!r.clear:r.clear&&!r.case)
       &&!properties.some(other=>other.label===r.label&&(other.blocked||(casing?other.clear:other.case))));
-    if(allowed.length===1&&targets.filter(r=>r.label===allowed[0].label).length===1){
-      const pick=allowed[0].row;
+    const single=allowed.filter(r=>targets.filter(other=>other.label===r.label).length===1);
+    const verified=forwardOnly?single.filter(r=>shortcutAllowed('burglary',r.row,r.row)):single;
+    if(verified.length===1&&(forwardOnly||allowed.length===1)){
+      const pick=verified[0].row;
       return make('ready',(casing?'Case':'Burglarize')+' · '+pick.label,
         casing?'This exact property needs casing. Casing builds confidence but can fail.':
           'Torn shows All Clear for this exact property. The badge can expire; check that it is still shown before tapping.',pick);
     }
-    if(allowed.length)return make('manual','Choose a property in Torn','More than one exact property/control matches. Choose the target yourself.');
+    if(forwardOnly&&single.length&&!verified.length)
+      return make('manual','Verify the property in Torn','The game shows a matching property stage, but its enabled '+(casing?'2-nerve Case':'6-nerve Burglarize')+' control is not verified.');
+    if(allowed.length)return make('manual','Choose a property in Torn','Multiple or conflicting property controls match. Choose the target yourself.');
     if(casing)return make('unknown','Check the Case stage','Look for a current property that needs casing and its own enabled 2-nerve Case button.');
     if(properties.length){
-      const prepared=burglaryStage(rows,{...settings,goal:'case'},skill);
+      const prepared=burglaryStage(rows,{...settings,goal:'case'},skill,forwardOnly);
       if(prepared.choice||prepared.state==='manual')return prepared;
     }
     if(!properties.length){
@@ -737,8 +745,11 @@
         const zones=[...new Set(cues.map(s=>/^selected district: (residential|commercial|industrial)$/.exec(s)?.[1]).filter(Boolean))];
         const gate={residential:1,commercial:25,industrial:50}[zones[0]];
         const empty=cues.includes('no active targets')&&!cues.some(s=>/^active targets: [1-9]/.test(s));
-        if(empty&&zones.length===1&&(gate===1||(Number.isFinite(skill)&&skill>=gate)))
+        if(empty&&zones.length===1&&(gate===1||(Number.isFinite(skill)&&skill>=gate))){
+          if(forwardOnly&&!shortcutAllowed('burglary',c,c))
+            return make('manual','Verify Scout in Torn','No active property is shown, but the enabled 3-nerve Scout control is not verified.');
           return make('ready','Scout · '+zones[0],'No active property is shown. This forwards only the selected district\u2019s ordinary 3-nerve Scout.',c);
+        }
       }
     }
     if(targets.length&&targets.every(t=>t.blocked))return make('not-ready','No available property for this step','Torn shows a restriction on every matching property.');
@@ -748,7 +759,7 @@
   }
 
   // Torn Wiki: https://wiki.torn.com/wiki/Cracking. Foreground advice only.
-  function crackingStage(rows,settings={},skill=null){
+  function crackingStage(rows,settings={},skill=null,forwardOnly=false){
     const {goal}=settingsFor('cracking',settings);
     const make=(state,title,reason,choice=null)=>({state,title,reason,choice});
     if(goal==='manual')return make('manual','Review the job in Torn','Brute Force costs 7 nerve. The final Crack costs 5 and requires all characters revealed.');
@@ -759,8 +770,7 @@
       const has=(...labels)=>labels.some(s=>cues.has(s));
       if(!label||/^(?:crack|brute force|cracking|job|target|sample target(?: \d+)?)$/.test(label)||row.nerve!==(final?5:7))
         return make('unknown',title,'Check the exact job and nerve cost on its own Torn control.');
-      if(jobs.filter(r=>r.action===row.action&&normalize(r.label)===label).length!==1)
-        return make('manual',title,'Several controls use this job label. Check the exact row in Torn.');
+      const duplicate=jobs.filter(r=>r.action===row.action&&normalize(r.label)===label).length!==1;
       if(has('locked','job locked','unavailable','job unavailable','expired','job expired','job abandoned','not enough nerve','action pending','action in progress'))
         return make('not-ready',title,'Torn shows a blocker on this particular job.');
       const evidenceCount=keys=>stageCount([...cues].filter(c=>!keys.includes(c)),keys);
@@ -775,18 +785,28 @@
       if(final){
         if(masked||encrypted)return make('not-ready',title,'Characters or encryption still remain on this job.');
         if(!done)return make('unknown',title,'Verify that all characters on this job are revealed.');
+        if(duplicate)return {...make('manual',title,'Several controls use this job label. Check the exact final row in Torn.'),finalReview:true};
+        if(forwardOnly&&!shortcutAllowed('cracking',row,row))
+          return {...make('manual','Verify final Crack in Torn','A fully revealed job is visible, but its enabled 5-nerve final Crack control is not verified.'),finalReview:true};
         return make('ready','Crack · '+row.label+' · 5 Nerve','All characters are revealed. The final attempt can still fail and cost the job.',row);
       }
       if(done)return make('not-ready',title,'This job is fully revealed. Check its separate final Crack control.');
       if(!(masked||encrypted))return make('unknown',title,'Verify unrevealed characters or remaining encryption on this exact job.');
       if(has('rig overheated','overheated rig','rig power unavailable')&&!has('base computer available','base laptop available'))
         return make('manual',title,'Check the rig and any base computer fallback before spending 7 nerve.');
+      if(duplicate)return make('manual',title,'Several controls use this job label. Check the exact row in Torn.');
+      if(forwardOnly&&!shortcutAllowed('cracking',row,row))
+        return make('manual','Verify Brute Force in Torn','Work remains, but its enabled 7-nerve Brute Force control is not verified.');
       const note=has('rig offline')?' An offline custom rig does not necessarily rule out the base computer.':'';
       return make('ready','Brute Force · '+row.label+' · 7 Nerve',
         (encrypted?'Encryption work is still shown.':'Unrevealed characters are still shown.')+note,row);
     });
     const match=action=>evaluated.filter(r=>r.choice?.action===action);
     const final=goal==='reveal'?[]:match('crack');
+    if(forwardOnly&&goal!=='reveal'&&!final.length){
+      const unresolved=evaluated.find(r=>r.finalReview);
+      if(unresolved)return unresolved;
+    }
     const picks=final.length?final:match('brute force');
     if(picks.length===1)return picks[0];
     if(picks.length>1)return make('manual','Choose the job in Torn','More than one job matches. Pick the exact row yourself.');
@@ -1117,15 +1137,15 @@
     return decision('unknown','Check whether the reward is ready','A finished-looking job, elapsed timer or star does not establish that its reward is available.');
   }
 
-  function stageDecision(key,rows,config,skill){
+  function stageDecision(key,rows,config,skill,forwardOnly=false){
     if(key==='disposal')return disposalStage(rows,config);
     if(key==='scamming')return scammingStage(rows,config,skill);
     if(key==='arson')return arsonStage(rows,config,skill);
     if(key==='hustling')return hustlingStage(rows,config,skill);
     if(key==='forgery')return forgeryStage(rows,config,skill);
-    if(key==='burglary')return burglaryStage(rows,config,skill);
-    if(key==='cracking')return crackingStage(rows,config,skill);
-    return bootSkimGuidance(key,rows,config,skill);
+    if(key==='burglary')return burglaryStage(rows,config,skill,forwardOnly);
+    if(key==='cracking')return crackingStage(rows,config,skill,forwardOnly);
+    return bootSkimGuidance(key,rows,config,skill,forwardOnly);
   }
   function venueResult(key,rows,picked,config,pinned=false,skill=null){
     if(pinned&&picked)return {state:'ready',title:picked.action+' - '+picked.label,choice:picked,
@@ -1338,6 +1358,9 @@
     if(key==='searchforcash'&&config.merit==='shore-thing')return shoreThingEvidence(list).choice;
     if(key==='searchforcash'&&config.merit==='spoiled-rotten')return spoiledRottenEvidence(list).choice;
     if(key==='cardskimming'&&config.merit==='zero-liability')return zeroLiabilityEvidence(list,config,skill).choice;
+    const automaticGraffiti=key==='graffiti'&&!merit&&!config.district&&config.goal==='progress';
+    const explicitGraffitiSelection=automaticGraffiti&&list.some(c=>
+      ['spray','spray paint','tag'].includes(c.action)&&has(c,'selected district'));
     // Preserve aliases and non-native lookalikes until identity is checked.
     if(key==='graffiti'||key==='shoplifting'){
       const counts=new Map();
@@ -1349,8 +1372,18 @@
       }
       list=list.filter(c=>!relevant(c)||counts.get(venue(c.label))===1);
     }
+    if(automaticGraffiti){
+      // A fallback must not replace a selected district, even if its control is stale or blocked.
+      if(!explicitGraffitiSelection){
+        const known=new Set(districtOptions.map(districtKey));
+        return one(list.filter(c=>shortcutAllowed('graffiti',c,c)&&
+          known.has(districtKey(c.label))&&paintSignals(c.cues)));
+      }
+      if(list.filter(c=>has(c,'selected district')&&['spray','spray paint','tag'].includes(c.action)).length!==1)
+        return null;
+    }
     const candidates=key==='graffiti'&&config.merit==='urban-legend'?list.filter(c=>shortcutAllowed(key,c,c)):list;
-    const staged=stageDecision(key,candidates,config,skill);
+    const staged=stageDecision(key,candidates,config,skill,verifiedVenueOnly);
     const ready=candidates.filter(c=>!blockedShortcut(c)&&
       (!verifiedVenueOnly||shortcutAllowed(key,c,c)));
     // Do not let an unavailable high-ranked venue mask a ready alternative.
@@ -1723,7 +1756,10 @@
     const notoriousMerit=slot==='merit'&&key==='shoplifting'&&currentSettings.merit==='notorious';
     const zeroLiabilityMerit=slot==='merit'&&key==='cardskimming'&&currentSettings.merit==='zero-liability';
     const lineOfCreditMerit=slot==='merit'&&key==='cardskimming'&&currentSettings.merit==='line-of-credit';
-    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit;
+    // Same-target disabled/ambiguous rows remain evidence; they cannot be
+    // forwarded or treated as distinct verified choices.
+    const stageConflicts=['cardskimming','burglary','cracking'].includes(key);
+    const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti';
     const inspected=passportOnly||preserveDisabled?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
@@ -2010,7 +2046,7 @@
       pinned&&picked?venueResult(key,list,picked,config,true):
       venueAdvice?{state:'manual',title:'Review '+venueAdvice.label,
         reason:'This option matches your strategy, but its exact Torn action is not verified. Check it in the game.'}:
-      stageDecision(key,list,config,skill)||venueResult(key,list,picked,config,false,skill);
+      stageDecision(key,list,config,skill,true)||venueResult(key,list,picked,config,false,skill);
     if(!list.length&&supported&&stage.diagnoseEmpty)
       stage.compactReason=emptyActionHint(host,key);
     const forward=shortcutAllowed(key,picked,picked);
