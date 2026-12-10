@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.44
+// @version      0.13.0-beta.45
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.44';
+  const BUILD_VERSION='0.13.0-beta.45';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -996,7 +996,7 @@
     }
     // Prefer a verified paid commit before selecting a method on a different job.
     const setup=[];
-    let debrisNeedsTool=false;
+    let debrisNeedsTool=false,selectionConflict=false;
     for(const [job,options] of order){
       const method=disposalPreference[job], cost=disposalCost[method];
       if(honor&&options.some(c=>c.ambiguousJob))continue;
@@ -1021,7 +1021,7 @@
         const methods=new Set((commit.cues||[]).map(s=>/^selected method: (abandon|bury|burn|sink|dissolve)$/.exec(normalize(s))?.[1]).filter(Boolean));
         const exact=(methods.size===1&&methods.has(method)&&(!commit.method||commit.method===method))||
            (methods.size===0&&commit.method===method);
-        if(exact&&(honor||debris)&&selector?.methodSelected===false)continue;
+        if(exact&&selector?.methodSelected===false){selectionConflict=true;continue;}
         if(exact)return honor?
           decision('ready','Dissolve · '+commit.label,'This attempt costs 14 nerve and consumes Hydrochloric Acid. Torn determines the outcome.',commit):
           decision('ready','Dispose · '+commit.label,'The active game button matches the selected method and nerve cost.',commit);
@@ -1034,6 +1034,8 @@
     }
     if(honor)return decision('unknown','No verified Dead Body action',
       'Only the exact Dead Body job and its Dissolve method qualify. Check the job and supplies in Torn; no other job will be chosen.');
+    if(selectionConflict)return decision('unknown','Check the selected method',
+      'The method is not selected, but a matching paid button is showing. Review this job in Torn.');
     if(debrisNeedsTool)return decision('unknown','Check the Building Debris job',
       'Confirm the Wheelbarrow and current availability on this same job in Torn.');
     return decision('manual','Choose and review in Torn','No matching method selection or separate enabled commit could be verified on this screen.');
@@ -2297,8 +2299,6 @@
       stage,advisory:!!venueAdvice,handoff:handoffSlot==='do'?handoff:''}));
     compactMerit.hidden=!merit;
     const creditStatus=lineOfCreditMerit?lineOfCreditStatus(meritList):'';
-    setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel+
-      (creditStatus?' · '+creditStatus:''):'');
     const meritContext=!merit?'Use Pick honor to choose a target. It won\u2019t change Do.':
       meritForward?merit.title+' · '+(authorized?'Only this honor\u2019s target.':'Turn on \u201cEnable one-click for this session\u201d to use Merit.'):
       covered?'Close Torn\u2019s dialog first.':invalidSkill?skillCorrection:shoreMerit?(shoreThingEvidence(meritList).reason||merit.reason):
@@ -2309,6 +2309,15 @@
       lineOfCreditMerit?creditStatus+' '+merit.reason:
       zeroLiabilityMerit?zeroLiabilityEvidence(meritList,meritSettings,skill).reason+' '+merit.reason:
       passportMerit?(stageDecision(key,meritList,currentSettings,skill)?.reason||merit.reason):merit.reason;
+    // Explain a gray Merit button where the player sees it. Keep longer
+    // walkthroughs in Settings, and leave the normal Do decision alone.
+    const targetedMerit=shoreMerit||pigMerit||slimMerit||spoiledMerit||zeroLiabilityMerit||passportMerit;
+    const glance=covered||invalidSkill||(!meritForward&&targetedMerit)?
+      meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
+        (meritContext.length<=115?meritContext:'See Settings for the current requirement.'):
+      meritForward&&!authorized?'One-click is off.':creditStatus;
+    setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel+
+      (glance?' \u00b7 '+glance:''):'');
     const urban=!covered&&key==='graffiti'&&currentSettings.merit==='urban-legend'?urbanLegendStatus(list):'';
     const slimCaution=slimMerit?(forward&&picked.button!==meritPick?.button?
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
