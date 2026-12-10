@@ -1,18 +1,18 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.36
+// @version      0.13.0-beta.37
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
-// @grant        none
-// @run-at       document-end
 // @updateURL    https://raw.githubusercontent.com/iiSatomi/torn-scripts/test/auto-crimes/Torn_Crime_Guide.user.js
 // @downloadURL  https://raw.githubusercontent.com/iiSatomi/torn-scripts/test/auto-crimes/Torn_Crime_Guide.user.js
+// @grant        none
+// @run-at       document-end
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.36';
+  const BUILD_VERSION='0.13.0-beta.37';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -255,6 +255,18 @@
   };
   const normalShop=label=>normalize(label).replace(/[\u2018\u2019]/g,"'").replace(/[.]/g,'').replace(/\s+/g,' ').trim();
   const shopKey=label=>normalShop(label).replace(/^bits 'n' bobs$/,'bits n bobs');
+  function shopNotoriety(cues,nativeLabels=[]){
+    // The game's No notoriety label means zero only on the native meter.
+    const parse=label=>{
+      const m=normalize(label).match(/^notoriety(?::| is)? (\d{1,3}(?:\.\d+)?)%$/);
+      return m&&Number(m[1])<=100?Number(m[1]):null;
+    };
+    const values=[...new Set(cues.map(parse).filter(n=>n!==null))];
+    if(nativeLabels.length===0)return values.length===1?values[0]:null;
+    if(nativeLabels.length!==1)return null;
+    const native=normalize(nativeLabels[0])==='no notoriety'?0:parse(nativeLabels[0]);
+    return native!==null&&values.every(n=>n===native)?native:null;
+  }
   const districtOptions=['East Side','West Side','North Side','Residential District','Red-Light District','Financial District','City Centre'];
   const dvdWeights={action:10,fantasy:7,comedy:7,drama:5.5,thriller:4,horror:3,romance:3,'sci-fi':2};
   // In-game honors only. The catalog documents goals; it never grants access
@@ -461,6 +473,23 @@
     }
     return invalid||values.size>1 ? {known:false,invalid:true} :
       values.size===1 ? {known:true,value:values.values().next().value} : {known:false,invalid:false};
+  }
+  function loadedStockCues(cues,labels){
+    if(!labels.length)return cues;
+    const stockLabels=['loaded blank dvds','loaded blanks','blank dvds loaded','blank dvds in crime stock'];
+    const emptyLabels=['no loaded blank dvds','loaded blank dvds empty','blank dvd slot empty'];
+    const isStock=cue=>emptyLabels.includes(cue)||stockLabels.some(label=>
+      cue===label||cue.startsWith(label+':')||cue.startsWith(label+' '));
+    const filtered=cues.filter(cue=>!isStock(cue));
+    const match=labels.length===1?normalize(labels[0]).match(/^((?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)) dvds? unpacked$/):null;
+    if(!match)return filtered;
+    const count=Number(match[1].replaceAll(',',''));
+    if(!Number.isSafeInteger(count))return filtered;
+    const generic=cues.filter(isStock);
+    const reading=stageCount(generic.filter(cue=>!emptyLabels.includes(cue)),stockLabels);
+    if(reading.invalid||(reading.known&&reading.value!==count)||
+       (count>0&&generic.some(cue=>emptyLabels.includes(cue))))return filtered;
+    return [...filtered,'loaded blank dvds: '+count];
   }
   function knownSupply(cues,positive,negative,labels){
     const statuses=new Set([...positive,...negative]);
@@ -1022,11 +1051,13 @@
   }
 
   function scammingStage(rows,settings={}){
-    if(settingsFor('scamming',settings).goal==='manual')return decision('manual','Review the current board in Torn',
+    const replyManual=(title,reason)=>({...decision('manual',title,reason),
+      compactReason:'Replies are manual. Select a reply in Torn and check its landing range before submitting.'});
+    if(settingsFor('scamming',settings).goal==='manual')return replyManual('Review the current board in Torn',
       replyRangeHelp+' The guide does not pick or submit replies.');
     const sameAction=rows.filter(c=>c.action==='capitalize'&&exactStageLabel(c));
     const candidates=sameAction.filter(c=>c.nerve===3);
-    if(!candidates.length)return decision('manual','Review reply choices in Torn',
+    if(!candidates.length)return replyManual('Review reply choices in Torn',
       'Handle replies and other steps manually in Torn. Compare where a reply can land, not cells it only crosses. '+replyRangeHelp);
     let unavailable=0, known=[], unknown=0;
     for(const c of candidates){
@@ -1140,8 +1171,12 @@
         reason:'Visible unique only needs a unique indicator on the same enabled '+action+
           ' option. Your other settings still apply. It does not fall back to ordinary attempts.'};
     }
-    if(!rows.length)return {state:'unknown',title:'No verified option',choice:null,
-      reason:laterHelp(key,config.goal)||'No matching enabled control is readable. Check the native crime options.'};
+    if(!rows.length){
+      const help=laterHelp(key,config.goal);
+      return {state:'unknown',title:'No verified option',choice:null,
+        reason:help||'No matching enabled control is readable. Check the native crime options.',
+        diagnoseEmpty:!help};
+    }
     return {state:config.goal==='manual'?'manual':'unknown',title:'Check the current stage',choice:null,
       reason:key==='shoplifting'?'Check the shop\u2019s displayed notoriety and security. The guide needs a match for both.':
       key==='graffiti'?'Select a district and make sure Torn shows usable paint.':laterHelp(key,config.goal)||
@@ -1346,7 +1381,7 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey}; return;
+    module.exports={compactDoStatus,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
   }
   const visible=n=>!!(n?.isConnected && n.getClientRects().length && getComputedStyle(n).visibility==='visible' &&
     !n.closest('[hidden],[inert],[aria-hidden="true"]'));
@@ -1426,6 +1461,21 @@
     const node=document.createElement(tag); if(text)node.textContent=text; return node;
   }
   function setText(node,value){if(node.textContent!==value)node.textContent=value;}
+  function compactDoStatus({forward,authorized,choiceName,stage,advisory=false,handoff=''}) {
+    const prefix=handoff?handoff+' ':'';
+    if(forward)return prefix+'Do: '+choiceName+(authorized?'':' \u00b7 Turn on one-click in Settings.');
+    if(advisory||stage.state==='ready')
+      return prefix+'Do: Use the matching control in Torn. The shortcut isn\u2019t verified.';
+    const brief=String(stage.compactReason||'').trim();
+    if(brief&&brief.length<=148)return prefix+'Do: '+brief;
+    const reason=String(stage.reason||'').trim();
+    // Keep the reason glanceable on a narrow screen. Full guidance stays in Settings.
+    const first=reason.match(/^.{1,148}?[.!?](?=\s|$)/)?.[0]||
+      (reason.length<=148?reason:'');
+    return prefix+'Do: '+(first||stage.title||'Nothing verified yet.')+
+      (first?'':' \u00b7 See Settings.');
+  }
+
   function init(){
     panel=make('section'); panel.id='tcg-panel';
     panel.setAttribute('aria-label','Torn Crime Guide');
@@ -1629,6 +1679,38 @@
     return read(root);
   }
   const modalOpen=()=>[...document.querySelectorAll('[role="dialog"],[aria-modal="true"], dialog[open]')].some(visible);
+  const searchVirtualRow='[class^="virtualItem__"],[class*=" virtualItem__"]';
+  const searchVirtualList='[class^="virtualList__"],[class*=" virtualList__"]';
+  const searchCurrentCrime='[class^="currentCrime__"],[class*=" currentCrime__"]';
+  function mobileSearchParts(control,root){
+    const row=control.closest(searchVirtualRow);
+    const list=row?.closest(searchVirtualList);
+    const crime=list?.closest(searchCurrentCrime);
+    if(!row||!list||!crime||!root.contains(row)||!visible(row))return undefined;
+    const owns=el=>el.closest(searchVirtualRow)===row&&visible(el)&&!el.closest(actionOverlay);
+    const cards=[...row.querySelectorAll('.crime-option')].filter(owns);
+    const card=cards.length===1?cards[0]:null;
+    const titleSel='[class^="titleAndIcon__"],[class*=" titleAndIcon__"]';
+    const titles=[...row.querySelectorAll(titleSel)].filter(owns);
+    if(!titles.length)return undefined; // Use existing path for desktop.
+    const commits=[...row.querySelectorAll('button')].filter(el=>owns(el)&&isCommit(el));
+    const densities=card?[...card.querySelectorAll('[class^="densityTooltipTrigger"],[class*=" densityTooltipTrigger"]')].filter(owns):[];
+    if(!card||titles.length!==1||!card.contains(titles[0])||
+       commits.length!==1||commits[0]!==control||!nativeCommitOf(control,'searchforcash')||
+       densities.length!==1)return null;
+    return {row,card};
+  }
+  // Read-only troubleshooting. These signals never loosen eligibility, and
+  // only a fixed message is displayed, never DOM labels or account details.
+  function emptyActionHint(root,key){
+    const commits=[...root.querySelectorAll('button')].filter(n=>
+      isCommit(n)&&visible(n)&&!n.closest(actionOverlay));
+    if(!commits.length)return 'No visible Torn attempt button was recognized on this page.';
+    const ready=commits.filter(n=>enabled(n)&&!n.closest('[aria-busy="true"]'));
+    if(!ready.length)return 'Torn shows attempt buttons, but none are enabled yet.';
+    if(!ready.some(n=>nativeCommitOf(n,key)))return 'A Torn attempt button is visible, but its action or Nerve cost could not be verified.';
+    return 'A Torn attempt button was recognized, but its target could not be verified.';
+  }
   function visibleActions(root,key,slot='do'){
     const all=[];
     const deadBodyRows=new Set();
@@ -1649,11 +1731,15 @@
       // Community-documented Torn DOM contract; generated CSS suffixes vary.
       // Search buttons and density belong to the SAME section. Never borrow a
       // neighboring tile's label or % when the current markup is ambiguous.
-      const scope=key==='searchforcash'?'[class^="sections___"],[class*=" sections___"],'+rowSelector:rowSelector;
-      const row=n.closest(scope);
+      const mobileParts=key==='searchforcash'?mobileSearchParts(n,root):undefined;
+      if(mobileParts===null)continue;
+      const scope=mobileParts?searchVirtualRow:key==='searchforcash'?'[class^="sections___"],[class*=" sections___"],'+rowSelector:rowSelector;
+      const row=mobileParts?.row||n.closest(scope);
       if(row && (!root.contains(row)||!visible(row)))continue;
-      // Nested rows and overlays cannot supply identity or readiness to this action.
-      const owned=e=>visible(e)&&e.closest(scope)===row&&!e.closest(actionOverlay+','+actionControl);
+      // Some layouts split the title and native button into adjacent groups.
+      // Evidence may come only from the one title card within this virtual row.
+      const owned=e=>visible(e)&&e.closest(scope)===row&&
+        (!mobileParts||mobileParts.card.contains(e))&&!e.closest(actionOverlay+','+actionControl);
       const evidence=query=>row?[...row.querySelectorAll(query)].filter(owned):[];
       const primary=evidence('[class^="crimeOptionSection___"],[class*=" crimeOptionSection___"]');
       const legacy=evidence('[class^="titleAndProps"],[class*=" titleAndProps"],h3,h4,[role="heading"]');
@@ -1663,15 +1749,17 @@
       const first=heading?.firstElementChild;
       const head=heading && (usePrimary||heading.matches('h3,h4,[role="heading"]')?heading:(first&&owned(first)?first:null));
       let label=foregroundText(head,row,scope).trim();
-      if(key==='graffiti'&&usePrimary&&first&&owned(first)){
-        // A district title can sit next to controls inside the native heading.
-        // Ignore the rest of that heading only if the first cell names a district.
+      if((key==='graffiti'||key==='shoplifting')&&usePrimary&&first&&owned(first)){
+        // Ignore extra native heading text only when the first cell names a
+        // known district or store and no second cell names a different one.
         const districtTitle=foregroundText(first,row,scope).trim();
-        const knownTitle=value=>districtOptions.some(name=>districtKey(name)===districtKey(value));
+        const titleKey=key==='graffiti'?districtKey:shopKey;
+        const knownTitle=value=>key==='graffiti'?districtOptions.some(name=>districtKey(name)===districtKey(value)):
+          Object.hasOwn(shopSystems,normalShop(value));
         if(knownTitle(districtTitle)){
           const competing=[...heading.children].slice(1).filter(owned)
             .map(node=>foregroundText(node,row,scope).trim())
-            .some(name=>knownTitle(name)&&districtKey(name)!==districtKey(districtTitle));
+            .some(name=>knownTitle(name)&&titleKey(name)!==titleKey(districtTitle));
           if(competing)continue;
           label=districtTitle;
         }
@@ -1682,10 +1770,16 @@
         const mobileTitles=evidence('[class^="titleAndIcon__"],[class*=" titleAndIcon__"]');
         if(mobileTitles.length){
           const mobile=mobileTitles.length===1?mobileTitles[0]:null;
-          const mobileHead=mobile?.firstElementChild;
-          const mobileName=foregroundText(mobileHead&&owned(mobileHead)?mobileHead:mobile,row,scope).trim();
           const normalizeVenue=value=>normalize(value).replace(/^search the /,'');
+          // PDA may put the title in a text node before its icon. Do not read
+          // firstElementChild in that case or use another tile as evidence.
+          const names=mobile?[...mobile.childNodes].map(node=>
+            node.nodeType===3?(node.nodeValue||'').trim():
+            node.nodeType===1&&owned(node)?foregroundText(node,row,scope).trim():''
+          ).filter(Boolean):[];
+          const mobileName=names[0]||'';
           if(!cashNames.has(normalize(mobileName))||scopes.length>1||
+              names.slice(1).some(value=>cashNames.has(normalize(value)))||
               (cashNames.has(normalize(label))&&normalizeVenue(label)!==normalizeVenue(mobileName)))continue;
           label=mobileName;
         }
@@ -1696,11 +1790,19 @@
       const densityNodes=key==='searchforcash'?evidence('[class^="densityTooltipTrigger"],[class*=" densityTooltipTrigger"]'):[];
       const density=densityNodes.map(el=>percentCondition(el.getAttribute('aria-label'),true)).filter(n=>n!==null);
       const rates=[...new Set([...conditions,...density])];
-      const cues=[...new Set(evidence('span,[aria-label],[title],[role="progressbar"]')
+      let cues=[...new Set(evidence('span,[aria-label],[title],[role="progressbar"]')
         .flatMap(e=>[normalize(e.getAttribute('aria-label')),normalize(e.getAttribute('title')),normalize(foregroundText(e,row,scope)),
           normalize(e.getAttribute('aria-label'))==='notoriety'&&e.getAttribute('role')==='progressbar'&&
           /^(?:100|\d{1,2})(?:\.\d+)?$/.test(e.getAttribute('aria-valuenow')||'')
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
+      if(key==='bootlegging'&&action==='copy dvds'){
+        // Lazy Crimes documents the unpacked-blank widget, not inventory stock.
+        // Only the current Copy row can supply it. Never click the stock widget.
+        const cells=evidence('[class^="dvdsItemCell__"],[class*=" dvdsItemCell__"]');
+        const stockControls=cells.length===1?[...cells[0].querySelectorAll('button')].filter(b=>
+          b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay)):[];
+        if(cells.length)cues=loadedStockCues(cues,[stockControls.length===1?stockControls[0].getAttribute('aria-label'):null]);
+      }
       if(key==='graffiti'){
         // A visible count on this exact district row is useful for reputation.
         // Source: Lazy Crimes 2.1.6 public Graffiti layout. It is not paint readiness.
@@ -1720,8 +1822,12 @@
         .some(b=>b.closest(scope)===row&&enabled(b)&&!b.closest(actionOverlay)&&
           /^(?:win|lose|bet|place bet)(?:[, ]|$)/.test(normalize(b.getAttribute('aria-label')||foregroundText(b,row)))))
         cues.push('visible wagering choice');
-      const notoriety=[...new Set(cues.map(b=>b.match(/^notoriety(?::| is)? (\d{1,3}(?:\.\d+)?)%$/)?.[1])
-        .filter(n=>n!==undefined).map(Number))];
+      const notoriety=key==='shoplifting'?shopNotoriety(cues,
+        evidence('[class^="notorietyBar__"],[class*=" notorietyBar__"]').map(node=>{
+          const label=node.getAttribute('aria-label'), value=node.getAttribute('aria-valuenow');
+          return normalize(label)==='notoriety'&&node.getAttribute('role')==='progressbar'&&
+            /^(?:100|\d{1,2})(?:\.\d+)?$/.test(value||'')?'notoriety: '+value+'%':label;
+        })):null;
       // Dynamic rows without a readable target never become shortcuts.
       if (['searchforcash','graffiti','pickpocketing','shoplifting','burglary','disposal','cracking','forgery','scamming'].includes(key) && !label) continue;
       if (key==='searchforcash'&&!cashNames.has(simple))continue;
@@ -1740,7 +1846,7 @@
       const native=nativeCommitOf(n,key)||(key==='disposal'?disposalOption(n):null);
       const candidate={action,...(tide!==null?{beachTide:tide}:{}),unique:Boolean(publicUnique || native?.unique),
         ...(key==='pickpocketing'?{nativeUnique:native?.unique===true}:{}),label:label||action,condition:rates.length===1?rates[0]:null,
-        notoriety:notoriety.length===1?notoriety[0]:null,cues,allClear:cues.includes('all clear'),button:n};
+        notoriety,cues,allClear:cues.includes('all clear'),button:n};
       if(key==='disposal'&&row&&native&&!native.setup){
         const selected=[...row.querySelectorAll('button')].filter(b=>b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay))
           .map(disposalOption).filter(s=>s?.methodSelected);
@@ -1905,6 +2011,8 @@
       venueAdvice?{state:'manual',title:'Review '+venueAdvice.label,
         reason:'This option matches your strategy, but its exact Torn action is not verified. Check it in the game.'}:
       stageDecision(key,list,config,skill)||venueResult(key,list,picked,config,false,skill);
+    if(!list.length&&supported&&stage.diagnoseEmpty)
+      stage.compactReason=emptyActionHint(host,key);
     const forward=shortcutAllowed(key,picked,picked);
     const meritForward=shortcutAllowed(key,meritPick,meritPick);
     const arm=(slot,choice)=>({key,rawRoute:routeNow(),slot,choice});
@@ -1913,10 +2021,9 @@
     const nameOf=c=>c.action+' · '+c.label+' · '+(c.nerve===0?'setup':c.nerve+' N');
     go.disabled=!authorized||!forward;
     meritGo.disabled=!authorized||!meritForward;
-    const doLabel=forward?nameOf(picked):venueAdvice?'Review '+venueAdvice.label+' in Torn (shortcut unverified)':stage.title;
     const meritLabel=meritForward?nameOf(meritPick):merit?merit.title+' · '+meritStatus:'Choose an honor';
-    setText(compactDo,(handoffSlot==='do'&&handoff?handoff+' ': '')+'Do: '+doLabel+
-      (forward&&!authorized?' · Enable one-click to use.':!forward?' · See Settings.':''));
+    setText(compactDo,compactDoStatus({forward,authorized,choiceName:forward?nameOf(picked):'',
+      stage,advisory:!!venueAdvice,handoff:handoffSlot==='do'?handoff:''}));
     compactMerit.hidden=!merit;
     const creditStatus=lineOfCreditMerit?lineOfCreditStatus(meritList):'';
     setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel+
