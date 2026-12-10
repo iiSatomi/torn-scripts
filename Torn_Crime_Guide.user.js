@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.48
+// @version      0.13.0-beta.49
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.48';
+  const BUILD_VERSION='0.13.0-beta.49';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -360,7 +360,7 @@
   // Only summarize currently displayed readings. Torn awards the honor, not the guide.
   const notoriousStores=["Sally's Sweet Shop","Bits 'n' Bobs","TC Clothing","Super Store",
     "Pharmacy","Cyber Force","Jewelry Store","Big Al's Gun Shop"];
-  function notoriousStatus(rows){
+  function notoriousStatus(rows,compact=false){
     const below=[],unknown=[];
     for(const store of notoriousStores){
       const matches=rows.filter(c=>c.action==='shoplift'&&shopKey(c.label)===shopKey(store));
@@ -369,6 +369,8 @@
       else if(reading<100)below.push(store+' '+reading+'%');
     }
     const capped=notoriousStores.length-below.length-unknown.length;
+    if(compact)return capped+'/8 at 100%. '+(capped===notoriousStores.length?
+      'Check your award in Torn.':below.length+' below 100%, '+unknown.length+' unverified.');
     const parts=[capped+'/8 stores currently show 100%.'];
     if(below.length)parts.push('Below 100%: '+below.join(', ')+'.');
     if(unknown.length)parts.push('Unverified: '+unknown.join(', ')+'.');
@@ -477,6 +479,14 @@
   const affectedSkimmerSites = new Set(['bus station','subway station','post office','airport terminal']);
   const bootSkimCues = row => new Set(Array.isArray(row.cues)?row.cues.map(normalize):[]);
   const hasAnyStageCue = (cues, labels) => labels.some(label=>cues.has(label));
+  const skimmerRecoveryHolds = ['disabled','skimmer disabled','found','skimmer found','damaged','skimmer damaged',
+    'unrecoverable','not recoverable','cannot recover','not ready to recover','recovery unavailable'];
+  // Interpret a short status label only when it blocks. This never supplies
+  // device readiness, items, a location unlock, or a card-details count.
+  const hasSkimmerHold = (cues, labels) => [...cues].some(cue =>
+    labels.includes(cue.replace(/^status:\s*/, '').replace(/[.!]$/, '').trim()));
+  const skimmerSiteBlocked = (place,cues) =>
+    affectedSkimmerSites.has(place)&&hasSkimmerHold(cues,['dirty bomb active']);
   // Report conflict/invalid separately from missing or from explicitly zero.
   // Anchored keys never count inventory-only stock, pending production, or other rows.
   function stageCount(cues, labels){
@@ -636,7 +646,7 @@
       const review=(row,cues)=>{
         const title='Install at '+row.label+' · 6 Nerve';
         if(blocked(cues)||hasAnyStageCue(cues,['no free slots','capacity full','maximum skimmers reached'])||
-            (affectedSkimmerSites.has(place)&&cues.has('dirty bomb active')))
+            skimmerSiteBlocked(place,cues))
           return no(title,'The location or a skimmer slot is unavailable.');
         if(gate===undefined||row.nerve!==6)return unknown(title,'An exact location and its 6-Nerve install control are required.');
         if(Number.isFinite(skill)&&skill<gate)return no(title,'This location requires Card Skimming skill '+gate+'.');
@@ -662,9 +672,7 @@
     const recover=lookup(byAction('recover skimmer'),(row,cues)=>{
       const place=normalizedStageTarget(row);
       const title='Recover '+row.label+' skimmer · 4 Nerve';
-      if(blocked(cues)||hasAnyStageCue(cues,['disabled','skimmer disabled','found','skimmer found','damaged','skimmer damaged',
-        'unrecoverable','cannot recover','not ready to recover','recovery unavailable'])||
-        (affectedSkimmerSites.has(place)&&cues.has('dirty bomb active')))
+      if(blocked(cues)||hasSkimmerHold(cues,skimmerRecoveryHolds)||skimmerSiteBlocked(place,cues))
         return no(title,'The device or location is unavailable. A displayed count does not make it recoverable.');
       const available=hasAnyStageCue(cues,['ready to recover','recoverable','active skimmer','skimmer active','device active']);
       const details=stageCount([...cues].filter(cue=>!/^card details (?:balance|stored)(?:\b|:)/.test(cue)),
@@ -2345,6 +2353,7 @@
     const urbanMode=key==='graffiti'&&currentSettings.merit==='urban-legend';
     const glance=urbanMode&&!covered&&!invalidSkill?
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
+      notoriousMerit&&!invalidSkill?notoriousStatus(meritList,true):
       covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
         (meritContext.length<=115?meritContext:'See Settings for the current requirement.'):
