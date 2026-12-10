@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.50
+// @version      0.13.0-beta.51
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.50';
+  const BUILD_VERSION='0.13.0-beta.51';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -297,7 +297,7 @@
     burglary:{"skill":"Breaking and Entering","extras":[["key-to-the-city","Key to the City","In Torn, successfully burgle all 34 distinct property types. Repeats do not count. Tap the art above the Burglary skill bar and scroll through the per-property success stats. Scouting alone does not count. Use ordinary Scout in the missing type's district; Focused Scout only lists types you have already completed. The last three types unlock at skill 100."],["homing","Homing","In Torn's scouting dropdown, pick a specific property type you have already burgled successfully, then manually press Locate (9 nerve). Ordinary Scout (3 nerve) does not count. The first Focused Scout is the trigger; you don\u2019t need to burglarize the new target."]]},
     hustling:{"skill":"Crowd Teaser","extras":[["tekkers","Tekkers","Max out each Torn game separately: Cornhole 7, Snail Racing 9, Find the Lady 11, Shell Game 12. Compare each Technique readout with its cap, not the cash amount, audience size or Hustling skill. Demo and Hype build interest, not Technique. Check the honor in Torn when all four are maxed."],["snake-oil","Snake Oil","Win $100,000 on a single in-game bet. This mode never places a bet."]]},
     disposal:{"skill":"Trash Bandit","extras":[["dissolving-agent","Dissolving Agent","Complete the exact Dead Body job with Dissolve in Torn. Selecting the method is free; committing costs 14 nerve and consumes Hydrochloric Acid. Success is not guaranteed.","progress"],["clean-slate","Clean Slate","Check the Disposal banner first: a hidden-jobs notice means clearing the visible jobs will not count. Finish every job before 00:00 Torn time. Any regular or critical fail rules out that day; check your Torn log, even if the job list is empty."]]},
-    cracking:{"skill":"Cryptographer","extras":[["overclocked","Overclocked","Check that your in-game rig is online and currently showing at least 2,500,000 MIPS. Use it for one manual Brute Force attempt (7 nerve), then check your Torn honors. A previous peak alone does not verify the award."],["character-assassination","Character Assassination","Open the Cracking banner to check successful character guesses. The honor unlocks on your 250th correct guess. Brute Force reveals and the final 5-nerve Crack do not count."]]},
+    cracking:{"skill":"Cryptographer","extras":[["overclocked","Overclocked","Check that your in-game rig is online and currently showing at least 2,500,000 MIPS. Use it for one manual Brute Force attempt (7 nerve), then check your Torn honors. A previous peak alone does not verify the award.",null,"Check for 2,500,000 MIPS on your online rig before one manual Brute Force."],["character-assassination","Character Assassination","Open the Cracking banner to check successful character guesses. The honor unlocks on your 250th correct guess. Brute Force reveals and the final 5-nerve Crack do not count.",null,"250 correct manual guesses. Check the counter in the Cracking banner."]]},
     forgery:{"skill":"Documented Success","extras":[["assembly-line","Assembly Line","At Forgery skill 25, prepare ten License Plate projects through Pressing. Then do Background Painting on each so all ten one-hour cooldowns overlap. Printing timers do not count. Budget 100 nerve from scratch or 50 after Pressing all ten, assuming no failures. Stop and check the honor in Torn; no need to finish the plates."],["papers-please","Papers Please","Finish a Passport in Torn. Merit uses only verified Passport steps. To start a new one, enter Forgery skill 75 or higher. Starting or partially finishing a Passport does not grant the honor.","progress"]]},
     scamming:{"skill":"Alpha Mail","extras":[["decepticon","Decepticon","In Torn, look at targets unlocked at Scamming skill 60 or 80 for a board showing all four cues. Respond to Temptation, Sensitivity, Concern and Hesitation within one successful scam attempt; don't combine progress from different targets. Seeing a cue or failing the attempt does not count. Check the award in Torn."],["grift-horse","Grift Horse","Earn at least $1 million from a single in-game payout. At Scamming skill 80, look for affluent Romance or Investment targets in Torn. A reward-zone label does not guarantee $1 million. Open the Scamming banner to check your highest payout and verify the honor in Torn."]]},
     arson:{"skill":"Hotshot","extras":[["arsonal","Arsonal","Use all 15 in-game igniters, accelerants and dampeners at least once. Keep track of the tools you've already used."],["cooking-with-gas","Cooking With Gas","Complete the in-game challenge to destroy a size-five target within 30 seconds. The script does not make timing or outcome claims."]]}
@@ -311,7 +311,7 @@
       return {title,reason:'Reach skill 100. Merit uses the normal progression rules at your chosen risk. Keep the skill field current.',goal:'progress'};
     }
     const honor=crimeHonors[key].extras.find(([slug])=>slug===id);
-    return honor?{title:honor[1],reason:honor[2],goal:honor[3]||null}:null;
+    return honor?{title:honor[1],reason:honor[2],goal:honor[3]||null,...(honor[4]?{glance:honor[4]}:{})}:null;
   }
   function meritConfig(key,config,skill){
     const merit=meritPlan(key,config.merit,skill);
@@ -822,10 +822,14 @@
       const final=row.action==='crack',title=final?'Crack · 5 Nerve':'Brute Force · 7 Nerve';
       const label=normalize(row.label), cues=new Set((row.cues||[]).map(normalize));
       const has=(...labels)=>labels.some(s=>cues.has(s));
+      // A short status wrapper can confirm an existing hold, never readiness.
+      const statusLabels=new Set([...cues].map(cue=>cue.replace(/^status:\s*/, '').replace(/[.!]$/, '').trim()));
+      const held=(...labels)=>labels.some(label=>statusLabels.has(label));
       if(!label||/^(?:crack|brute force|cracking|job|target|sample target(?: \d+)?)$/.test(label))
         return make('unknown',title,'Check the exact job and nerve cost on its own Torn control.');
       const duplicate=jobs.filter(r=>r.action===row.action&&normalize(r.label)===label).length!==1;
-      if(has('locked','job locked','unavailable','job unavailable','expired','job expired','job abandoned','not enough nerve','action pending','action in progress'))
+      if(held('expired','job expired','job abandoned')||
+          has('locked','job locked','unavailable','job unavailable','not enough nerve','action pending','action in progress'))
         return make('not-ready',title,'Torn shows a blocker on this particular job.');
       const evidenceCount=keys=>stageCount([...cues].filter(c=>!keys.includes(c)),keys);
       const chars=evidenceCount(['unrevealed characters','characters remaining','remaining characters']);
@@ -849,7 +853,7 @@
       }
       if(done)return needsFinalReview();
       if(!(masked||encrypted))return make('unknown',title,'Verify unrevealed characters or remaining encryption on this exact job.');
-      if(has('rig overheated','overheated rig','rig power unavailable')&&!has('base computer available','base laptop available'))
+      if(held('rig overheated','overheated rig','rig power unavailable')&&!has('base computer available','base laptop available'))
         return make('manual',title,'Check the rig and any base computer fallback before spending 7 nerve.');
       if(duplicate)return make('manual',title,'Several controls use this job label. Check the exact row in Torn.');
       if(forwardOnly&&!shortcutAllowed('cracking',row,row))
@@ -2377,6 +2381,7 @@
     const glance=urbanMode&&!covered&&!invalidSkill?
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
       notoriousMerit&&!invalidSkill?notoriousStatus(meritList,true):
+      merit?.glance&&!merit.goal&&!covered&&!invalidSkill?merit.glance:
       covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
         (meritContext.length<=115?meritContext:'See Settings for the current requirement.'):
