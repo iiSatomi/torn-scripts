@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.39
+// @version      0.13.0-beta.40
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.39';
+  const BUILD_VERSION='0.13.0-beta.40';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1009,6 +1009,32 @@
   const isReward=x=>x==='low'||x==='medium'||x==='high';
   // https://wiki.torn.com/wiki/Scamming#Responding_to_a_Target
   const replyRangeHelp='No range showing? Select one reply without submitting it. The PSY2132 Interpersonal Dynamics course unlocks range indicators.';
+  // Historical Torn screen-reader description uses a 1-based interval and
+  // consecutive named runs. Treat it as descriptive, never as a button target.
+  function scamAnnouncement(raw){
+    if(typeof raw!=='string'||raw.length>1400)return null;
+    const text=normalize(raw);
+    const pattern=/^[a-z][a-z -]{0,31} lands between ([1-9]|[1-4]\d|50) and ([1-9]|[1-4]\d|50) with states (.+)$/;
+    const match=pattern.exec(text);
+    if(!match)return null;
+    const start=Number(match[1]),end=Number(match[2]);
+    if(start>end||start===1&&end===50)return null;
+    const counts={cells:0,rewards:0,failures:0,hazards:0,temptations:0};
+    let rest=match[3];
+    while(rest){
+      const token=/^(neutral|low reward|medium reward|high reward|failure|concern|hesitation|sensitivity|temptation)(?: ([1-9]\d?) times?)?(?: |$)/.exec(rest);
+      if(!token)return null;
+      const n=Number(token[2]||1);
+      counts.cells+=n;
+      if(counts.cells>end-start+1)return null;
+      if(token[1].endsWith('reward'))counts.rewards+=n;
+      if(token[1]==='failure')counts.failures+=n;
+      if(['concern','hesitation','sensitivity'].includes(token[1]))counts.hazards+=n;
+      if(token[1]==='temptation')counts.temptations+=n;
+      rest=rest.slice(token[0].length);
+    }
+    return counts.cells===end-start+1?{start,end,...counts}:null;
+  }
   function assessScammingReply(o){
     const unknown=why=>preview('unknown','Reply range not verified',why);
     if(!o||!cleanId(o.target)||o.target!==o.boardTarget||!cleanId(o.snapshot)||
@@ -1425,11 +1451,30 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={compactDoStatus,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
+    module.exports={compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
   }
-  const visible=n=>!!(n?.isConnected && n.getClientRects().length && getComputedStyle(n).visibility==='visible' &&
-    !n.closest('[hidden],[inert],[aria-hidden="true"]'));
-  const enabled=n=>visible(n) && !n.matches(':disabled') && !n.closest('[aria-disabled="true"],[data-state="disabled"],[data-disabled="true"],.disabled');
+  const transparent=style=>style.opacity==='0'&&style.display!=='contents';
+  // One synchronous read pass can reuse style handles shared by many rows.
+  // A later refresh or final commit recheck always starts from fresh styles.
+  let readStyles=null;
+  function computedStyle(n){
+    if(!readStyles)return getComputedStyle(n);
+    let style=readStyles.get(n);
+    if(!style){style=getComputedStyle(n);readStyles.set(n,style);}
+    return style;
+  }
+  function visible(n){
+    if(!n?.isConnected||!n.getClientRects().length||n.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+    const own=computedStyle(n);
+    if(own.visibility!=='visible'||transparent(own))return false;
+    // Computed opacity is not inherited, but a zero-opacity ancestor hides
+    // this control. Distance outside the viewport is not a visibility veto.
+    for(let parent=n.parentElement;parent;parent=parent.parentElement)
+      if(transparent(computedStyle(parent)))return false;
+    return true;
+  }
+  const enabled=n=>visible(n) && !n.matches(':disabled') && !n.closest('[aria-disabled="true"],[data-state="disabled"],[data-disabled="true"],.disabled')&&
+    computedStyle(n).pointerEvents!=='none';
   const routeNow=()=>location.pathname+location.search+location.hash;
   const isCommit=button=>button.matches('button.commit-button, button[class^="commitButton___"], button[class*=" commitButton___"]');
   const methodChip=button=>button.matches('button[class*="methodButton___"]')&&!button.matches('[class*="methodButtonDummy"]')&&!isCommit(button);
@@ -1508,6 +1553,8 @@
   function compactDoStatus({forward,authorized,choiceName,stage,advisory=false,handoff=''}) {
     const prefix=handoff?handoff+' ':'';
     if(forward)return prefix+'Do: '+choiceName+(authorized?'':' \u00b7 Turn on one-click in Settings.');
+    if(stage.state==='ready'&&stage.choice?.action==='sell counterfeit dvds')
+      return prefix+'Do: Finished stock meets your minimum, but the Sell button isn\u2019t verified. Review Sell in Torn.';
     if(advisory||stage.state==='ready')
       return prefix+'Do: Use the matching control in Torn. The shortcut isn\u2019t verified.';
     const brief=String(stage.compactReason||'').trim();
@@ -1761,7 +1808,34 @@
     if(!ready.some(n=>nativeCommitOf(n,key)))return 'A Torn attempt button is visible, but its action or Nerve cost could not be verified.';
     return 'A Torn attempt button was recognized, but its target could not be verified.';
   }
+  function selectedScamHint(host){
+    const scope='.scamming-root';
+    const selected=[...host.querySelectorAll('button.response-type-button[aria-pressed="true"]')].filter(button=>
+      visible(button)&&button.closest(scope)&&!button.closest(actionOverlay));
+    if(selected.length!==1)return '';
+    const button=selected[0],row=button.closest('.crime-option');
+    if(!row?.closest(scope)||!host.contains(row)||!enabled(button)||isCommit(button)||
+       button.closest('[aria-busy="true"]'))return '';
+    // Scope to a visible game-card target; do not read or store its address.
+    const ids=[...row.querySelectorAll('span[class^="email__"],span[class*=" email__"]')].filter(n=>
+      n.closest('.crime-option')===row&&visible(n)&&!n.closest(actionOverlay));
+    if(ids.length!==1)return '';
+    const info=scamAnnouncement(button.getAttribute('aria-label'));
+    if(!info)return '';
+    const notes=[];
+    if(info.failures)notes.push('failure');
+    if(info.hazards)notes.push('hazard');
+    if(info.temptations)notes.push('Temptation');
+    return 'Torn shows cells '+info.start+' to '+info.end+'. '+
+      (notes.length?'Includes: '+notes.join(', ')+'. ':'')+'Review the reply in Torn.';
+  }
   function visibleActions(root,key,slot='do'){
+    const previous=readStyles;
+    readStyles=new WeakMap();
+    try{return scanVisibleActions(root,key,slot);}
+    finally{readStyles=previous;}
+  }
+  function scanVisibleActions(root,key,slot){
     const all=[];
     const deadBodyRows=new Set();
     const preserveVenueConflicts=key==='graffiti'||key==='shoplifting';
@@ -2092,6 +2166,10 @@
       stageDecision(key,list,config,skill,true)||venueResult(key,list,picked,config,false,skill);
     if(!list.length&&supported&&stage.diagnoseEmpty)
       stage.compactReason=emptyActionHint(host,key);
+    if(key==='scamming'&&!covered&&!invalidSkill&&stage.state==='manual'&&stage.compactReason){
+      const hint=selectedScamHint(host);
+      if(hint)stage.compactReason=hint;
+    }
     const forward=shortcutAllowed(key,picked,picked);
     const meritForward=shortcutAllowed(key,meritPick,meritPick);
     const arm=(slot,choice)=>({key,rawRoute:routeNow(),slot,choice});
@@ -2192,6 +2270,9 @@
   });
   window.addEventListener('blur',()=>{gesture=null;clearMark();});
   window.addEventListener('focus',schedule);
+  // Rotation and responsive styles can change native availability without a DOM mutation.
+  // This only refreshes the recommendation; a tap still checks the exact control independently.
+  window.addEventListener('resize',schedule,{passive:true});
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();else schedule();});
   // PDA can override document-end. Defer only observation, not the trusted-input gate.
   function observeCrimePage(){
