@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.49
+// @version      0.13.0-beta.50
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.49';
+  const BUILD_VERSION='0.13.0-beta.50';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -741,8 +741,12 @@
     forgery:{'begin forgery':0,'continue forgery':5,'work on forgery':5},
     scamming:{capitalize:3},arson:{collect:2}
   });
-  const blockedShortcut=row=>(row?.cues||[]).some(cue=>
-    /^(?:status: )?(?:locked|unavailable|expired|closed|cooldown|on cooldown|busy|action pending|not enough nerve)(?:[.!]|: .+)?$/.test(normalize(cue)));
+  const genericActionHold=cue=>
+    /^(?:status: )?(?:locked|unavailable|expired|closed|cooldown|on cooldown|busy|action pending|not enough nerve)(?:[.!]|: .+)?$/.test(normalize(cue));
+  const blockedShortcut=row=>(row?.cues||[]).some(genericActionHold);
+  const rewardActionHold=(key,cue)=>key==='arson'?
+    /^(?:status: )?(?:awaiting review|pending review|under review|review pending|reward pending|pending reward|pending|in progress|failed|job failed|requirements not met|job requirements not met|reward not ready|reward unavailable|not eligible|not owned|job belongs to another player|not yours|already collected|reward collected|blocked)(?:[.!]|: .+)?$/.test(cue):
+    key==='scamming'&&/^(?:status: )?(?:concern|concern raised|hesitation|hesitation active|hesitating|target hesitating|pending|target closed|target gone|blocked)(?:[.!]|: .+)?$/.test(cue);
   const pinCrime=key=>key==='searchforcash'||key==='pickpocketing';
   const shortcutSupported=key=>Object.hasOwn(shortcutActions,key);
   function shortcutAllowed(key,c,recommended){
@@ -907,6 +911,8 @@
     'id badge','medical license','bank check','police badge','atm key','passport','government contract']);
   const projectName=s=>normalize(s).replace(/[\u2019\u2018]/g,"'").replace(/^drivers? licen[cs]e$/,"driver's license")
     .replace(/^driver's licence$/,"driver's license").replace(/^bank cheque$/,'bank check');
+  const isForgeryWork=action=>action==='continue forgery'||action==='work on forgery';
+  const forgeryActiveProof=cues=>cues.some(cue=>['in progress','active project','project in progress'].includes(cue));
   function forgeryStage(rows,settings={},skill=null){
     const {goal,mode,merit}=settingsFor('forgery',settings);
     const passportOnly=merit==='papers-please';
@@ -916,7 +922,7 @@
       rows=rows.filter(c=>projectName(c.label)==='passport');
       if(!rows.length)return make('unknown','No verified Passport row','No Passport row was verified. Open the Passport project in Torn and check its current step and supplies.');
     }
-    const stepRows=rows.filter(c=>['continue forgery','work on forgery'].includes(c.action));
+    const stepRows=rows.filter(c=>isForgeryWork(c.action));
     if(passportOnly&&rows.some(r=>r.ambiguousPassport))
       return make('manual','Choose the exact Passport in Torn','More than one Passport control could match. No shortcut is available.');
     const results=stepRows.map(row=>{
@@ -927,13 +933,15 @@
       if(stepRows.filter(r=>projectName(r.label)===project).length!==1)return make('manual',title,'Several work controls use this project name. Choose the exact project yourself.');
       if(passportOnly&&(!shortcutAllowed('forgery',row,row)||row.workUnavailable))
         return make('not-ready',title,'No enabled, verified Passport work control is available. Merit will not start a separate Passport.');
+      if(row.workUnavailable)return make('not-ready',title,
+        'An active project is visible, but its work button is not available. Do will not start a new project instead.');
       if(cues.some(s=>/^(?:status: )?(?:cooldown|cooldown:.*|on cooldown|wait(?:ing)? for .+|action pending|step pending|blocked|busy|unavailable|not enough nerve|locked|finished|complete|completed|project complete|project completed|abandoned|project abandoned|missing (?:required )?.+|(?:.+ )?(?:tool|printer|supplies|materials) (?:missing|in use|busy|unavailable|assigned to another project)|(?:supplies|materials) not ready)[.!]?$/.test(s)))
         return make('not-ready',title,'Torn still shows a hold, missing supplies, an unavailable tool, or a closed project.');
       if(has('risky step','dangerous step','warning: risky step','uncertain step'))
         return make('manual',title,'Review this step\u2019s risk directly in Torn. The guide will not highlight it.');
       const final=has('final step','final step ready'), early=has('not final step','more steps after next');
       if(final&&early)return make('unknown',title,'Stage cues conflict about whether this is the final step.');
-      const active=has('in progress','active project','project in progress');
+      const active=forgeryActiveProof(cues);
       const readyStep=has('next step ready','step ready','final step ready');
       const supplies=has('supplies ready','required items available','required supplies available');
       if(!supplies||(!active&&!readyStep))return make('unknown',title,'Verify this active project\u2019s current step and required supplies in the same Torn row.');
@@ -1187,7 +1195,7 @@
     for(const c of candidates){
       const cues=(c.cues||[]).map(normalize);
       const has=rx=>cues.some(s=>rx.test(s));
-      if(blockedShortcut(c)||has(/^(?:status: )?(?:concern|concern raised|hesitation|hesitation active|hesitating|target hesitating|pending|target closed|target gone|blocked)(?:[.!]|: .+)?$/)){
+      if(blockedShortcut(c)||cues.some(cue=>rewardActionHold('scamming',cue))){
         unavailable++;continue;
       }
       const reward=has(/^(?:current (?:pip|marker|position): (?:in )?(?:(?:green |low |medium |high )?(?:reward|payout) (?:cell|zone))|(?:current )?(?:pip|marker) (?:is )?in (?:a |the )?(?:(?:green |low |medium |high )?(?:reward|payout) (?:cell|zone)))$/);
@@ -1214,7 +1222,7 @@
     for(const c of candidates){
       const cues=(c.cues||[]).map(normalize);
       const has=rx=>cues.some(s=>rx.test(s));
-      if(blockedShortcut(c)||has(/^(?:status: )?(?:awaiting review|pending review|under review|review pending|reward pending|pending reward|pending|in progress|failed|job failed|requirements not met|job requirements not met|reward not ready|reward unavailable|not eligible|not owned|job belongs to another player|not yours|already collected|reward collected|blocked)(?:[.!]|: .+)?$/)){
+      if(blockedShortcut(c)||cues.some(cue=>rewardActionHold('arson',cue))){
         unavailable++;continue;
       }
       if(!has(/^(?:status: )?(?:reward ready|reward ready to collect|reward available to collect|reward is ready to collect)[.!]?$/)||!shortcutAllowed('arson',c,c)){
@@ -1975,7 +1983,8 @@
     // forwarded or treated as distinct verified choices.
     const stageConflicts=['cardskimming','burglary','cracking'].includes(key);
     const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||crownMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti'||key==='pickpocketing';
-    const inspected=passportOnly||preserveDisabled||key==='disposal'||key==='bootlegging'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
+    const inspectForgeryWork=key==='forgery';
+    const inspected=inspectForgeryWork||preserveDisabled||key==='disposal'||key==='bootlegging'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
       const action=actionOf(n,key);if(!action)continue;
@@ -2068,6 +2077,14 @@
           normalize(e.getAttribute('aria-label'))==='notoriety'&&e.getAttribute('role')==='progressbar'&&
           /^(?:100|\d{1,2})(?:\.\d+)?$/.test(e.getAttribute('aria-valuenow')||'')
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
+      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')){
+        // Semantic status containers can carry a hold without a nested span.
+        // Only import exact negative signals, scoped to the same visible row.
+        const holds=evidence('[role="status"],[role="alert"]')
+          .map(el=>normalize(foregroundText(el,row,scope)))
+          .filter(cue=>genericActionHold(cue)||rewardActionHold(key,cue));
+        if(holds.length)cues=[...new Set([...cues,...holds])].sort();
+      }
       if(pocketHeader){
         // Pickpocketing Sorter documents a physical-props tooltip button.
         // Read it only in this title group; never treat it as an attempt.
@@ -2136,10 +2153,15 @@
       const busy=!!n.closest('[aria-busy="true"]');
       const passportControl=passportOnly&&normalize(label)==='passport'&&
         ['begin forgery','continue forgery','work on forgery'].includes(action);
-      const workUnavailable=passportControl&&(busy||!enabled(n));
+      // An explicitly active project survives a disabled/busy render as
+      // conflict evidence only, so an old Begin card cannot replace its work.
+      const activeWorkHold=inspectForgeryWork&&isForgeryWork(action)&&forgeryProjects.has(projectName(label))&&
+        forgeryActiveProof(cues)&&nativeCommitOf(n,key)?.action===action&&(busy||!enabled(n));
+      if(inspectForgeryWork&&!passportOnly&&(busy||!enabled(n))&&!activeWorkHold)continue;
+      const workUnavailable=activeWorkHold||passportControl&&(busy||!enabled(n));
       if(busy&&(preserveVenueConflicts||preserveRewardConflicts||bootSale))cues.push('status: busy');
       const unavailableControl=(preserveDisabled||bootSale)&&(busy||!enabled(n));
-      if((busy||passportOnly&&!enabled(n))&&!passportControl&&!preserveVenueConflicts&&!preserveDisabled&&!bootSale)continue;
+      if((busy||passportOnly&&!enabled(n))&&!passportControl&&!activeWorkHold&&!preserveVenueConflicts&&!preserveDisabled&&!bootSale)continue;
       const publicUnique=evidence('[aria-label],[title]')
         .some(e=>[e.getAttribute('aria-label'),e.getAttribute('title')].map(normalize).includes('unique outcome available'));
       const tide=slot==='merit'&&key==='searchforcash'&&currentSettings.merit==='shore-thing'&&['beach','search the beach'].includes(normalize(label))?
@@ -2173,6 +2195,7 @@
     if(preserveVenueConflicts||preserveDisabled)return all; // let exact-target ranking see conflicts
     // Keep duplicate sale evidence for the explicit sale/copy conflict check.
     return all.filter(c=>counts.get(signature(c))===1||
+      (inspectForgeryWork&&isForgeryWork(c.action))||
       (key==='bootlegging'&&c.action==='sell counterfeit dvds'&&normalizedStageTarget(c)==='sell counterfeit dvds')).map(c=>
       ambiguousPassport&&normalize(c.label)==='passport'?{...c,ambiguousPassport:true}:c);
   }
