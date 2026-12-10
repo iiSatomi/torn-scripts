@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.46
+// @version      0.13.0-beta.47
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.46';
+  const BUILD_VERSION='0.13.0-beta.47';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -412,7 +412,7 @@
     const count=stageCount([...bootSkimCues(row)],['reputation tags']);
     return count.known?count.value:null;
   }
-  function urbanLegendStatus(rows){
+  function urbanLegendStatus(rows,compact=false,ready=false){
     let full=0, below=0, unknown=0;
     for(const district of districtOptions){
       const matches=rows.filter(c=>['spray','spray paint','tag'].includes(c.action)&&districtKey(c.label)===districtKey(district));
@@ -421,6 +421,8 @@
       else if(tags>=500)full++;
       else below++;
     }
+    if(compact)return full+'/'+districtOptions.length+' maxed, '+below+' below five stars, '+unknown+' unverified.'+
+      (full===districtOptions.length?' Check your award in Torn.':!ready&&below?' No verified spray is ready.':'');
     return full+' of '+districtOptions.length+' districts confirmed at five stars; '+below+' below five stars; '+unknown+' unverified.'+
       (full===districtOptions.length?' Check the award in Torn.':'');
   }
@@ -800,7 +802,7 @@
       const final=row.action==='crack',title=final?'Crack · 5 Nerve':'Brute Force · 7 Nerve';
       const label=normalize(row.label), cues=new Set((row.cues||[]).map(normalize));
       const has=(...labels)=>labels.some(s=>cues.has(s));
-      if(!label||/^(?:crack|brute force|cracking|job|target|sample target(?: \d+)?)$/.test(label)||row.nerve!==(final?5:7))
+      if(!label||/^(?:crack|brute force|cracking|job|target|sample target(?: \d+)?)$/.test(label))
         return make('unknown',title,'Check the exact job and nerve cost on its own Torn control.');
       const duplicate=jobs.filter(r=>r.action===row.action&&normalize(r.label)===label).length!==1;
       if(has('locked','job locked','unavailable','job unavailable','expired','job expired','job abandoned','not enough nerve','action pending','action in progress'))
@@ -814,15 +816,18 @@
       if(chars.invalid||layers.invalid||shown&&(masked||encrypted)||masked&&chars.known&&chars.value===0||encrypted&&layers.known&&layers.value===0)
         return make('unknown',title,'The job has conflicting or unreadable stage cues. Check this row in Torn.');
       const done=shown||chars.known&&chars.value===0&&layers.known&&layers.value===0;
+      const needsFinalReview=()=>({...make('manual','Verify final Crack in Torn','A fully revealed job is visible, but its enabled 5-nerve final Crack control is not verified.'),finalReview:true});
+      if(row.nerve!==(final?5:7))
+        return final&&done?needsFinalReview():make('unknown',title,'Check the exact job and nerve cost on its own Torn control.');
       if(final){
         if(masked||encrypted)return make('not-ready',title,'Characters or encryption still remain on this job.');
         if(!done)return make('unknown',title,'Verify that all characters on this job are revealed.');
         if(duplicate)return {...make('manual',title,'Several controls use this job label. Check the exact final row in Torn.'),finalReview:true};
         if(forwardOnly&&!shortcutAllowed('cracking',row,row))
-          return {...make('manual','Verify final Crack in Torn','A fully revealed job is visible, but its enabled 5-nerve final Crack control is not verified.'),finalReview:true};
+          return needsFinalReview();
         return make('ready','Crack · '+row.label+' · 5 Nerve','All characters are revealed. The final attempt can still fail and cost the job.',row);
       }
-      if(done)return make('not-ready',title,'This job is fully revealed. Check its separate final Crack control.');
+      if(done)return needsFinalReview();
       if(!(masked||encrypted))return make('unknown',title,'Verify unrevealed characters or remaining encryption on this exact job.');
       if(has('rig overheated','overheated rig','rig power unavailable')&&!has('base computer available','base laptop available'))
         return make('manual',title,'Check the rig and any base computer fallback before spending 7 nerve.');
@@ -1548,9 +1553,10 @@
     // get to override an unrelated visible or accessible label.
     const aria=normalize(button.getAttribute('aria-label'));
     const text=normalize(button.textContent);
-    // Preserve a wrong-cost reward label as conflict evidence, not as a native commit.
+    // Preserve an exact wrong-cost label as conflict evidence, never as a native commit.
     if(isCommit(button)&&((key==='arson'&&/^collect, [0-9]{1,2} nerve$/.test(aria))||
-      (key==='scamming'&&/^capitalize, [0-9]{1,2} nerve$/.test(aria))))return aria.split(',')[0];
+      (key==='scamming'&&/^capitalize, [0-9]{1,2} nerve$/.test(aria))||
+      (key==='cracking'&&/^crack, [0-9]{1,2} nerve$/.test(aria))))return aria.split(',')[0];
     const matches=(aria?[aria]:text?[text]:[normalize(button.getAttribute('title'))])
       .map(s=>s.match(verbs[key])?.[1]).filter(Boolean);
     return matches[0]||null;
@@ -2322,13 +2328,16 @@
     // Explain a gray Merit button where the player sees it. Keep longer
     // walkthroughs in Settings, and leave the normal Do decision alone.
     const targetedMerit=shoreMerit||pigMerit||slimMerit||spoiledMerit||zeroLiabilityMerit||passportMerit;
-    const glance=covered||invalidSkill||(!meritForward&&targetedMerit)?
+    const urbanMode=key==='graffiti'&&currentSettings.merit==='urban-legend';
+    const glance=urbanMode&&!covered&&!invalidSkill?
+      urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
+      covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
         (meritContext.length<=115?meritContext:'See Settings for the current requirement.'):
       meritForward&&!authorized?'One-click is off.':creditStatus;
     setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel+
       (glance?' \u00b7 '+glance:''):'');
-    const urban=!covered&&key==='graffiti'&&currentSettings.merit==='urban-legend'?urbanLegendStatus(list):'';
+    const urban=!covered&&urbanMode?urbanLegendStatus(list):'';
     const slimCaution=slimMerit?(forward&&picked.button!==meritPick?.button?
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
       !meritForward?'Wait for a clearly identified Skinny target.':''):'';
