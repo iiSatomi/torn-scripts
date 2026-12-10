@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.42
+// @version      0.13.0-beta.43
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.42';
+  const BUILD_VERSION='0.13.0-beta.43';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -759,13 +759,15 @@
       const scouts=props.filter(p=>p.row.action==='scout'&&p.row.nerve===3&&!p.blocked);
       if(scouts.length===1){
         const c=scouts[0].row, cues=(c.cues||[]).map(normalize);
-        const zones=[...new Set(cues.map(s=>/^selected district: (residential|commercial|industrial)$/.exec(s)?.[1]).filter(Boolean))];
-        const gate={residential:1,commercial:25,industrial:50}[zones[0]];
-        const empty=cues.includes('no active targets')&&!cues.some(s=>/^active targets: [1-9]/.test(s));
-        if(empty&&zones.length===1&&(gate===1||(Number.isFinite(skill)&&skill>=gate))){
+        const districtCues=[...new Set(cues.filter(s=>/^selected district(?::| |$)/.test(s)))];
+        const zone=districtCues.length===1?/^selected district: (residential|commercial|industrial)$/.exec(districtCues[0])?.[1]:null;
+        const gate={residential:1,commercial:25,industrial:50}[zone];
+        const targets=stageCount(cues,['active targets']);
+        const empty=!targets.invalid&&(targets.known?targets.value===0:cues.includes('no active targets'));
+        if(empty&&zone&&(gate===1||(Number.isFinite(skill)&&skill>=gate))){
           if(forwardOnly&&!shortcutAllowed('burglary',c,c))
             return make('manual','Verify Scout in Torn','No active property is shown, but the enabled 3-nerve Scout control is not verified.');
-          return make('ready','Scout · '+zones[0],'No active property is shown. This forwards only the selected district\u2019s ordinary 3-nerve Scout.',c);
+          return make('ready','Scout · '+zone,'No active property is shown. This forwards only the selected district\u2019s ordinary 3-nerve Scout.',c);
         }
       }
     }
@@ -1794,6 +1796,9 @@
       if(!e.isTrusted||!active()||!diagnostics.open||!settings.open||!panel?.contains(copyReport))return;
       const key=trimSettings(),snapshotRoute=routeNow(),host=anchor();
       if(!key||key!==rendered||snapshotRoute!==observedRoute||!visible(host)||modalOpen())return;
+      // A recent Torn mutation may still be waiting for the observer debounce.
+      // Refresh the displayed decisions before pairing them with fresh rows.
+      update();
       const {invalid:invalidSkill}=checkSkillInput(skillInput);
       const rows=visibleActions(host,key);
       const reportLines=[
