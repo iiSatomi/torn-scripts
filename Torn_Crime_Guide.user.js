@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.52
+// @version      0.13.0-beta.53
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.52';
+  const BUILD_VERSION='0.13.0-beta.53';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -877,6 +877,7 @@
   }
 
   // Foreground advice only: https://wiki.torn.com/wiki/Hustling
+  const hustlingWagerHold=cue=>/^(?:status: )?(?:betting phase|wager required|win\/lose stage|active wager|bet in progress|visible wagering choice)[.!]?$/.test(cue);
   function hustlingStage(rows,settings={}){
     const {goal}=settingsFor('hustling',settings);
     const out=(state,title,reason,choice=null)=>({state,title,reason,choice});
@@ -892,7 +893,7 @@
       const cues=(row.cues||[]).map(normalize);
       if(cues.some(s=>/^(?:status: )?(?:locked|expired|unavailable|cooldown|on cooldown|not enough nerve|audience full|at audience capacity)(?:[.!]|: .+)?$/.test(s)))
         return out('not-ready',title,'Torn shows a restriction on this phase.');
-      if(cues.some(s=>/^(?:status: )?(?:betting phase|wager required|win\/lose stage|active wager|bet in progress|visible wagering choice)$/.test(s)))
+      if(cues.some(hustlingWagerHold))
         return out('manual','Betting is manual',manual);
       const empty=cues.filter(s=>/^(?:no audience(?: members)?|audience(?: members)?: none|no spectators)$/.test(s));
       const counts=stageCount(cues.filter(s=>!empty.includes(s)),['audience','audience members','spectators']);
@@ -1609,7 +1610,7 @@
   const levels=new Map();
   let pigRisk=false;
   let clearDiagnostics=()=>{};
-  let lastMark=null, lastMeritMark=null, findMerit, panel, status, advice, selector, docs, title, skillInput,
+  let lastMark=null, lastMeritMark=null, findMerit, panel, status, advice, selector, riskWrap, riskCaption, riskHint, riskHelp, docs, title, skillInput,
     go, meritGo, meritSummary, compactDo, compactMerit, enable, pinList, enableLabel, pinHelp, nextHeadline, nextMeta, settings, scheme, strategyControl, extraWrap, meritControl, meritHelp, pigRiskLabel, pigRiskInput, guideLink, armed=false, timer=null, rendered='', pinned=null, displayed=Object.create(null), pinnedChoices=[],
     gesture=null, authorized=true, inClick=false, lastAction=-Infinity, handoff='', handoffSlot='do', observedRoute=null;
   // Torn PDA tab state supplements browser focus; it never arms a shortcut.
@@ -1688,14 +1689,17 @@
     `;
     document.head.append(style);
     title=make('strong');
-    const label=make('label','Risk preference');
-    selector=make('select'); names.forEach((name,i)=>{ const option=make('option',name);option.value=String(i);selector.append(option); });
+    riskWrap=make('div'); riskCaption=make('span'); riskHint=make('p');
+    riskHint.id='tcg-risk-hint'; riskCaption.id='tcg-risk-caption';
+    const label=make('label'); label.append(riskCaption);
+    selector=make('select'); selector.setAttribute('aria-labelledby',riskCaption.id);
+    selector.setAttribute('aria-describedby',riskHint.id); names.forEach((name,i)=>{ const option=make('option',name);option.value=String(i);selector.append(option); });
     selector.addEventListener('change',event=>{
       if(!event.isTrusted || document.hidden)return;
       const selected=Number(selector.value); if(!names[selected])return;
       saveSettings(trimSettings(),{mode:selected});
     });
-    label.append(selector);
+    label.append(selector); riskWrap.append(label,riskHint);
     const refresh=make('button','Find recommended action'); refresh.type='button';
     refresh.addEventListener('click', e=>{
       if(!e.isTrusted||!active())return;
@@ -1732,7 +1736,7 @@
     meritHelp=make('p');meritHelp.hidden=true;
     extraWrap=make('div');
     pinHelp=make('p','Override the suggestion with a verified native action on this page.');
-    settings.append(enableLabel,label,strategyLabel,meritLabel,meritHelp,extraWrap,pinHelp,pinList);
+    settings.append(enableLabel,riskWrap,strategyLabel,meritLabel,meritHelp,extraWrap,pinHelp,pinList);
     const layout=make('div');layout.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
     findMerit=make('button','Show Merit target'); findMerit.type='button'; findMerit.hidden=true;
     findMerit.addEventListener('click',e=>{
@@ -1882,8 +1886,8 @@
           setText(reportStatus,'Copied. Share it only if you want help finding the issue.');
       }catch(_){/* Keep the selectable text available if the browser cannot copy. */}
     });
-    const help=make('details');help.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources,diagnostics);
-    settings.append(pigRiskLabel,help);
+    riskHelp=make('details');riskHelp.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources,diagnostics);
+    settings.append(pigRiskLabel,riskHelp);
     panel.append(title,actions,compactDo,compactMerit,settings);
   }
   const actionOverlay='#tcg-panel,dialog,[role="dialog"],[aria-modal="true"]';
@@ -2081,12 +2085,13 @@
           normalize(e.getAttribute('aria-label'))==='notoriety'&&e.getAttribute('role')==='progressbar'&&
           /^(?:100|\d{1,2})(?:\.\d+)?$/.test(e.getAttribute('aria-valuenow')||'')
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
-      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')){
+      const hustlePhase=key==='hustling'&&['gather audience','demonstrate','hype'].includes(action);
+      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>genericActionHold(cue)||rewardActionHold(key,cue));
+          .filter(cue=>hustlePhase?hustlingWagerHold(cue):genericActionHold(cue)||rewardActionHold(key,cue));
         if(holds.length)cues=[...new Set([...cues,...holds])].sort();
       }
       if(pocketHeader){
@@ -2233,6 +2238,15 @@
     pinList.querySelector('[value="expired"]')?.remove();
     pinList.value=String(index+1);
   }
+  function placeRiskControl(key) {
+    const ranksDo=['pickpocketing','shoplifting','forgery'].includes(key);
+    setText(riskCaption,ranksDo?'Risk preference':'Advice preference');
+    setText(riskHint,key==='forgery'?'May change new projects with entered skill, not active work or Low-cost.':
+      ranksDo?'Do ranks eligible actions by this preference.':'Changes tips only; it does not change Do.');
+    riskHelp.open=false;
+    if(ranksDo)settings.insertBefore(riskWrap,strategyControl.parentElement);
+    else riskHelp.insertBefore(riskWrap,advice);
+  }
   function drawPerCrimeSettings(key) {
     setText(scheme,profiles[key][0]+' settings');
     settings.open=false;
@@ -2304,6 +2318,7 @@
       rendered=key;setText(title,'Crime Guide · '+p[0]);docs.href='https://wiki.torn.com/wiki/'+p[1];
       skillInput.value=levels.get(key)||'';
       drawPerCrimeSettings(key);
+      placeRiskControl(key);
     }
     const {level:skill,invalid:invalidSkill}=checkSkillInput(skillInput);
     skillInput.setAttribute?.('aria-invalid',String(invalidSkill));
