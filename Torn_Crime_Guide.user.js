@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.58
+// @version      0.13.0-beta.59
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.58';
+  const BUILD_VERSION='0.13.0-beta.59';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1923,8 +1923,9 @@
       const key=trimSettings(),snapshotRoute=routeNow(),host=anchor();
       if(!key||key!==rendered||snapshotRoute!==observedRoute||!visible(host)||modalOpen())return;
       // A recent Torn mutation may still be waiting for the observer debounce.
-      // Refresh the displayed decisions before pairing them with fresh rows.
-      update();
+      // Refresh the displayed decision before pairing it with fresh rows.
+      const doCheck=update();
+      if(!doCheck||!active()||snapshotRoute!==routeNow()||!diagnostics.open||!riskHelp.open||!settings.open)return;
       const {invalid:invalidSkill}=checkSkillInput(skillInput);
       const rows=visibleActions(host,key);
       const reportLines=[
@@ -1936,6 +1937,7 @@
         'Exact native rows: '+Math.min(100,rows.filter(row=>row.nativeCommit===true).length),
         'Native attempt buttons: '+nativeAttemptState(host,key),
         'Do: '+(go.disabled?'blocked':'ready'),
+        ...(go.disabled?['Do check: '+doCheck]:[]),
         'Merit: '+(!currentSettings.merit?'off':meritGo.disabled?'blocked':'ready')
       ];
       const attempt=++copyAttempt;
@@ -2514,6 +2516,11 @@
         'Tap the highlighted Torn control yourself, or turn on \u201cEnable one-click for this session\u201d to use Do.'):
         'Tap the highlighted control in Torn yourself.'):''];
     setText(status,bits.filter(Boolean).join(' '));
+    // Diagnostics use fixed categories, never the displayed advice, target,
+    // account data, or raw Torn text. Return the same render's decision.
+    return covered?'Torn dialog open':invalidSkill?'invalid skill':
+      forward?(authorized?'ready':'one-click off'):pinned?'selected action changed':
+      stage.state==='not-ready'?'stage not ready':stage.state==='manual'?'manual review':'missing evidence';
   }
   function schedule(){
     if(!armed||!active()||timer!==null)return;
