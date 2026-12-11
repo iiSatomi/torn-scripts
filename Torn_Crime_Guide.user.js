@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.70
+// @version      0.13.0-beta.71
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.70';
+  const BUILD_VERSION='0.13.0-beta.71';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1855,19 +1855,31 @@
     });
     label.append(selector); riskWrap.append(label,riskHint);
     findDo=make('button','Find recommended action'); findDo.type='button';findDo.hidden=true;
-    const jumpToShownTarget=read=>e=>{
-      if(!e.isTrusted||!active())return;
-      gesture=null;
-      const expected=read();
-      update();
-      const current=read();
-      if(!modalOpen()&&expected&&current&&expected.rawRoute===current.rawRoute&&
-         expected.choice.button===current.choice.button&&
-         shortcutFingerprint(expected.choice)===shortcutFingerprint(current.choice)){
-        current.choice.button.scrollIntoView({block:'center'});
-      }
-    };
-    findDo.addEventListener('click',jumpToShownTarget(()=>shownDoTarget));
+    function bindFindTarget(button,read){
+      let pressed=null;
+      const discard=()=>{pressed=null;};
+      button.addEventListener('pointerdown',e=>{
+        pressed=e.isTrusted&&e.isPrimary&&e.button===0&&active()?
+          beginGesture(read(),'pointer',e.pointerId)?.expected:null;
+      });
+      button.addEventListener('pointercancel',discard);
+      button.addEventListener('blur',discard);
+      button.addEventListener('click',e=>{
+        if(!e.isTrusted||!active()){discard();return;}
+        // Keep a held pointer tied to the recommendation it started on.
+        // Keyboard and assistive clicks use the currently displayed reading.
+        const expected=e.detail===0?read():pressed;
+        discard();gesture=null;
+        update();
+        const current=read();
+        if(!modalOpen()&&expected&&current&&expected.rawRoute===current.rawRoute&&
+           expected.choice.button===current.choice.button&&
+           shortcutFingerprint(expected.choice)===shortcutFingerprint(current.choice)){
+          current.choice.button.scrollIntoView({block:'center'});
+        }
+      });
+    }
+    bindFindTarget(findDo,()=>shownDoTarget);
     settings=make('details'); settings.className='tcg-settings'; scheme=make('summary','Settings'); settings.append(scheme);
     enableLabel=make('label','Enable one-click for this session');
     enable=make('input'); enable.type='checkbox'; enable.style.minHeight='auto';
@@ -1906,7 +1918,7 @@
     settings.append(enableLabel,riskWrap,strategyLabel,meritLabel,meritHelp,extraWrap,pinHelp,pinList);
     const layout=make('div');layout.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
     findMerit=make('button','Show Merit target'); findMerit.type='button'; findMerit.hidden=true;
-    findMerit.addEventListener('click',jumpToShownTarget(()=>displayed.merit));
+    bindFindTarget(findMerit,()=>displayed.merit);
     layout.append(findDo,findMerit);
     go=make('button','Do');
     meritGo=make('button','Merit');
@@ -2033,6 +2045,10 @@
       if(!doCheck||!active()||snapshotRoute!==routeNow()||!diagnostics.open||!riskHelp.open||!settings.open)return;
       const {invalid:invalidSkill}=checkSkillInput(skillInput);
       const rows=visibleActions(host,key);
+      const nativeState=nativeAttemptState(host,key);
+      // The user can share a single line without losing the distinction
+      // between a missing control, an unverified action, and an unknown target.
+      const checkLine=doCheck==='missing evidence'?doCheck+' | native: '+nativeState:doCheck;
       const reportLines=[
         'Torn Crime Guide '+BUILD_VERSION,
         'Crime: '+key,
@@ -2040,9 +2056,9 @@
         'Skill entry: '+(invalidSkill?'invalid':skillInput.value?'entered':'blank'),
         'Recognized rows: '+Math.min(100,rows.length)+(rows.length>100?'+':''),
         'Exact native rows: '+Math.min(100,rows.filter(row=>row.nativeCommit===true).length),
-        'Native attempt buttons: '+nativeAttemptState(host,key),
+        'Native attempt buttons: '+nativeState,
         'Do: '+(go.disabled?'blocked':'ready'),
-        ...(go.disabled?['Do check: '+doCheck]:[]),
+        ...(go.disabled?['Do check: '+checkLine]:[]),
         'Merit: '+(!currentSettings.merit?'off':meritGo.disabled?'blocked':'ready')
       ];
       const attempt=++copyAttempt;
