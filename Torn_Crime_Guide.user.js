@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.80
+// @version      0.13.0-beta.81
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.80';
+  const BUILD_VERSION='0.13.0-beta.81';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2170,6 +2170,12 @@
       isCommit(n)&&visible(n)&&!n.closest(actionOverlay));
     if(!commits.length)return 'none-visible';
     const ready=commits.filter(n=>enabled(n)&&!n.closest('[aria-busy="true"]'));
+    // The TornTools Search for Cash Filter v1.0.4 marks its own holds
+    // with both attributes. Do not infer it from color, a tooltip, or a
+    // mixed set of native holds; this changes diagnostic text only.
+    if(!ready.length&&key==='searchforcash'&&commits.every(n=>
+      n.getAttribute('data-tt-chance-disabled')==='true'&&n.getAttribute('aria-disabled')==='true'&&
+      nativeCommitOf(n,key)?.action==='search'))return 'filter-blocked';
     if(!ready.length)return 'disabled-or-busy';
     if(!ready.some(n=>nativeCommitOf(n,key)))return 'action-or-cost-unknown';
     return 'exact-enabled';
@@ -2178,6 +2184,7 @@
     return ({
       'none-visible':'No visible Torn attempt button was recognized on this page.',
       'disabled-or-busy':'Torn shows attempt buttons, but none are enabled yet.',
+      'filter-blocked':'The TornTools Search for Cash Filter is blocking the visible Search buttons. Check its minimum setting.',
       'action-or-cost-unknown':'A Torn attempt button is visible, but its action or Nerve cost could not be verified.',
       'exact-enabled':'A Torn attempt button was recognized, but its target could not be verified.'
     })[nativeAttemptState(root,key)];
@@ -3028,7 +3035,7 @@
       if(records.some(r=>!panel?.contains(r.target)))schedule();
     }).observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
       // The existing root selectors also depend on id (e.g. #crimes-root).
-      attributeFilter:['id','disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','aria-pressed','aria-selected']});
+      attributeFilter:['id','disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','data-tt-chance-disabled','aria-pressed','aria-selected']});
   }
   if(document.body)observeCrimePage();
   else document.addEventListener('DOMContentLoaded',observeCrimePage,{once:true});
