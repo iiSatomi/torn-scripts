@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.77
+// @version      0.13.0-beta.78
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.77';
+  const BUILD_VERSION='0.13.0-beta.78';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1756,8 +1756,13 @@
       const live=roots.filter(visible);
       return live.length===1?live[0]:null;
     }
-    return document.querySelector('#mainContainer #main, #mainContainer [role="main"], main') ||
-      document.getElementById('mainContainer');
+    const fallback=[...document.querySelectorAll('#mainContainer #main, #mainContainer [role="main"], main')];
+    if(!fallback.length)return document.getElementById('mainContainer');
+    const visibleFallback=fallback.filter(visible);
+    // Ignore hidden copies. Nested wrappers are one branch, but unrelated
+    // visible branches cannot safely identify the active crime panel.
+    const owners=visibleFallback.filter(root=>!visibleFallback.some(other=>other!==root&&root.contains(other)));
+    return owners.length===1?owners[0]:null;
   }
   let currentSettings=settingsFor('');
   const readSettings=key=>{
