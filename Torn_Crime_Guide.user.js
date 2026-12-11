@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.85
+// @version      0.13.0-beta.86
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.85';
+  const BUILD_VERSION='0.13.0-beta.86';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -3053,11 +3053,16 @@
   function observeCrimePage(){
     const body=document.body;
     if(!body)return;
-    new MutationObserver(records=>{
+    const observer=new MutationObserver(records=>{
       if(records.some(r=>!panel?.contains(r.target)))schedule();
-    }).observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
+    });
+    observer.observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
       // The existing root selectors also depend on id (e.g. #crimes-root).
       attributeFilter:['id','disabled','hidden','inert','aria-hidden','aria-modal','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','data-tt-chance-disabled','aria-pressed','aria-selected']});
+    // A page-wide class or visibility change can restyle the crime panel
+    // without mutating the body. Keep this watch on the root node only.
+    observer.observe(document.documentElement,{attributes:true,
+      attributeFilter:['id','class','style','hidden','inert','aria-hidden']});
   }
   if(document.body)observeCrimePage();
   else document.addEventListener('DOMContentLoaded',observeCrimePage,{once:true});
