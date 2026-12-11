@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.79
+// @version      0.13.0-beta.80
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.79';
+  const BUILD_VERSION='0.13.0-beta.80';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2414,8 +2414,11 @@
     // forwarded or treated as distinct verified choices.
     const stageConflicts=['cardskimming','burglary','cracking'].includes(key);
     const preserveDisabled=preserveRewardConflicts||pocketMerit||searchMerit||notoriousMerit||crownMerit||zeroLiabilityMerit||lineOfCreditMerit||stageConflicts||key==='graffiti'||key==='pickpocketing';
+    // Ordinary Search needs visible disabled duplicates as identity evidence,
+    // without making a disabled control itself a selectable option.
+    const searchConflictScan=key==='searchforcash'&&!searchMerit;
     const inspectForgeryWork=key==='forgery';
-    const inspected=inspectForgeryWork||preserveDisabled||key==='disposal'||key==='bootlegging'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
+    const inspected=inspectForgeryWork||preserveDisabled||searchConflictScan||key==='disposal'||key==='bootlegging'?[...root.querySelectorAll(actionControl)].filter(b=>visible(b)&&
       !b.closest(actionOverlay)):buttons(root);
     for(const n of inspected){
       const action=actionOf(n,key);if(!action)continue;
@@ -2661,12 +2664,15 @@
       const workUnavailable=activeWorkHold||passportControl&&(busy||!enabled(n));
       if(busy&&(preserveVenueConflicts||preserveRewardConflicts||bootSale))cues.push('status: busy');
       const unavailableControl=(preserveDisabled||bootSale)&&(busy||!enabled(n));
-      if((busy||passportOnly&&!enabled(n))&&!passportControl&&!activeWorkHold&&!preserveVenueConflicts&&!preserveDisabled&&!bootSale)continue;
+      if((busy||passportOnly&&!enabled(n))&&!passportControl&&!activeWorkHold&&!preserveVenueConflicts&&!preserveDisabled&&!searchConflictScan&&!bootSale)continue;
       const publicUnique=evidence('[aria-label],[title]')
         .some(e=>[e.getAttribute('aria-label'),e.getAttribute('title')].map(normalize).includes('unique outcome available'));
       const tide=slot==='merit'&&key==='searchforcash'&&currentSettings.merit==='shore-thing'&&['beach','search the beach'].includes(normalize(label))?
         beachTideReading(densityNodes.map(el=>el.getAttribute('aria-label')),cues):null;
       const native=nativeCommitOf(n,key)||(key==='disposal'?disposalOption(n):null);
+      const searchUnavailable=searchConflictScan&&(busy||!enabled(n));
+      if(searchUnavailable&&!native)continue;
+
       const candidate={action,...(tide!==null?{beachTide:tide}:{}),unique:Boolean(publicUnique || native?.unique),
         ...(key==='pickpocketing'?{nativeUnique:native?.unique===true}:{}),label:label||action,condition:rates.length===1?rates[0]:null,
         notoriety,cues,allClear:cues.includes('all clear'),button:n};
@@ -2684,7 +2690,8 @@
       if(key==='disposal'&&!row)continue;
       all.push({...candidate,...(key==='disposal'&&native?{method:native.method,methodSelected:native.methodSelected}:{}),
         ...(workUnavailable?{workUnavailable:true}:{}),...(bootSupplyHold?{bootSupplyHold}:{}),
-        nerve:native?.setup?0:cost===undefined?null:Number(cost),nativeCommit:Boolean(native)&&!workUnavailable&&!unavailableControl&&!busy});
+        ...(searchUnavailable?{searchUnavailable:true}:{}),
+        nerve:native?.setup?0:cost===undefined?null:Number(cost),nativeCommit:Boolean(native)&&!workUnavailable&&!unavailableControl&&!searchUnavailable&&!busy});
     }
     const signature=c=>c.action+'|'+(key==='searchforcash'?normalize(c.label).replace(/^search the /,''):normalize(c.label));
     const counts=new Map();
@@ -2696,6 +2703,7 @@
     // Named Merit routes need the full list to explain why a target is ambiguous.
     if(key==='pickpocketing'&&!pocketMerit)return all.filter(c=>counts.get(signature(c))===1);
     if(key==='disposal')return all.map(c=>disposalRows.get(normalize(c.label))?.size>1?{...c,ambiguousDisposalJob:true}:c);
+    if(searchConflictScan)return all.filter(c=>!c.searchUnavailable&&counts.get(signature(c))===1);
     if(preserveVenueConflicts||preserveDisabled)return all; // let exact-target ranking see conflicts
     // Keep duplicate sale evidence for the explicit sale/copy conflict check.
     return all.filter(c=>counts.get(signature(c))===1||
