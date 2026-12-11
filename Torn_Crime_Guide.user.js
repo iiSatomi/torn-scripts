@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.56
+// @version      0.13.0-beta.57
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.56';
+  const BUILD_VERSION='0.13.0-beta.57';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1056,6 +1056,8 @@
     return (method==='dispose'||disposalCost[method]===Number(m[2]))?
       {action:'dispose',method:method==='dispose'?null:method,unique:false}:null;
   }
+  const disposalJobHold=cue=>/^(?:status: )?(?:job )?(?:completed|complete|finished|already attempted|expired|locked|unavailable|supplies missing|missing supplies|not enough nerve|pending|busy)(?:[.!]|: .+)?$/.test(normalize(cue));
+  const disposalAcidHold=cue=>/^(?:status: )?(?:(?:missing|no|not enough) (?:hydrochloric )?acid|(?:hydrochloric )?acid(?::)? (?:missing|unavailable|required but unavailable))[.!]?$/.test(normalize(cue));
   function disposalStage(rows=[],settings={}){
     const {goal,merit}=settingsFor('disposal',settings);
     if(goal==='manual')return decision('manual','Review Disposal in Torn','Manual mode does not send any action.');
@@ -1070,7 +1072,7 @@
     }
     // Prefer a verified paid commit before selecting a method on a different job.
     const setup=[];
-    let debrisNeedsTool=false,selectionConflict=false,jobConflict=false;
+    let debrisNeedsTool=false,selectionConflict=false,jobConflict=false,jobHeld=false,acidBlocked=false;
     for(const [job,options] of order){
       const method=disposalPreference[job], cost=disposalCost[method];
       if(options.some(c=>c.ambiguousDisposalJob)){jobConflict=true;continue;}
@@ -1081,18 +1083,21 @@
       const commits=candidates.filter(c=>c.action==='dispose');
       const selectors=candidates.filter(c=>c.action==='select '+method);
       if(commits.length>1||selectors.length>1)continue;
-      const blocked=(c)=>c.cues?.some(s=>/^(?:status: )?(?:job )?(?:completed|complete|finished|already attempted|expired|locked|unavailable|supplies missing|missing supplies|not enough nerve|pending|busy)(?:[.!]|: .+)?$/i.test(s));
-      const acidMissing=c=>c.cues?.some(s=>/^(?:status: )?(?:(?:missing|no|not enough) (?:hydrochloric )?acid|(?:hydrochloric )?acid(?::)? (?:missing|unavailable|required but unavailable))\b/i.test(normalize(s)));
-      if(honor&&options.some(c=>blocked(c)||blockedShortcut(c)||acidMissing(c)))continue;
+      const blocked=c=>c.cues?.some(disposalJobHold);
+      if(method==='dissolve'&&options.some(c=>c.cues?.some(disposalAcidHold))){
+        acidBlocked=true;continue;
+      }
+      if(options.some(blocked)){jobHeld=true;continue;}
+      if(honor&&options.some(blockedShortcut))continue;
       const commit=commits[0],selector=selectors[0];
       const wheelbarrow=c=>knownSupply(bootSkimCues(c),
         ['wheelbarrow available','wheelbarrow owned','wheelbarrow: available','wheelbarrow: owned'],
         ['wheelbarrow missing','missing wheelbarrow','no wheelbarrow','wheelbarrow unavailable','wheelbarrow: missing','wheelbarrow: unavailable'],
         ['wheelbarrow','wheelbarrows owned'])==='yes';
-      if(debris&&(commit||selector)&&options.some(c=>blocked(c)||blockedShortcut(c)||!wheelbarrow(c))){
+      if(debris&&(commit||selector)&&options.some(c=>blockedShortcut(c)||!wheelbarrow(c))){
         debrisNeedsTool=true;continue;
       }
-      if(commit&&!blocked(commit)&&commit.nerve===cost){
+      if(commit&&commit.nerve===cost){
         const methods=new Set((commit.cues||[]).map(s=>/^selected method: (abandon|bury|burn|sink|dissolve)$/.exec(normalize(s))?.[1]).filter(Boolean));
         const exact=(methods.size===1&&methods.has(method)&&(!commit.method||commit.method===method))||
            (methods.size===0&&commit.method===method);
@@ -1101,18 +1106,22 @@
           decision('ready','Dissolve · '+commit.label,'This attempt costs 14 nerve and consumes Hydrochloric Acid. Torn determines the outcome.',commit):
           decision('ready','Dispose · '+commit.label,'The active game button matches the selected method and nerve cost.',commit);
       }
-      if(selector&&!blocked(selector)&&selector.nerve===0&&selector.methodSelected===false)setup.push(selector);
+      if(selector&&selector.nerve===0&&selector.methodSelected===false)setup.push(selector);
     }
     if(setup.length){
       const c=setup[0];
       return decision('ready','Select method · '+c.label,'This press only selects the method in Torn. Check the updated button before spending nerve.',c);
     }
+    if(acidBlocked)return decision('not-ready','Hydrochloric Acid missing',
+      'Torn shows missing or unavailable acid on this job. Check supplies before using Dissolve.');
     if(honor)return decision('unknown','No verified Dead Body action',
       'Only the exact Dead Body job and its Dissolve method qualify. Check the job and supplies in Torn; no other job will be chosen.');
     if(jobConflict)return decision('manual','Choose the exact job in Torn',
       'Multiple visible jobs share the same name. Choose the correct job directly in Torn.');
     if(selectionConflict)return decision('unknown','Check the selected method',
       'The method is not selected, but a matching paid button is showing. Review this job in Torn.');
+    if(jobHeld)return decision('not-ready','Disposal job blocked',
+      'Torn shows a blocked status on this job. Review the job in Torn.');
     if(debrisNeedsTool)return decision('unknown','Check the Building Debris job',
       'Confirm the Wheelbarrow and current availability on this same job in Torn.');
     return decision('manual','Choose and review in Torn','No matching method selection or separate enabled commit could be verified on this screen.');
@@ -1917,11 +1926,17 @@
       report.value=payload;report.hidden=false;
       setText(reportStatus,'Select the text to copy it manually.');
       try{
-        await navigator.clipboard.writeText(payload);
-        if(attempt===copyAttempt&&active()&&routeNow()===snapshotRoute&&settings.open&&riskHelp.open&&diagnostics.open&&
-            report.value===payload&&!report.hidden)
-          setText(reportStatus,'Copied. Share it only if you want help finding the issue.');
-      }catch(_){/* Keep the selectable text available if the browser cannot copy. */}
+        // Torn PDA v4.0.1 webview_handlers.dart: this handler requests a
+        // native clipboard write but does not report the OS write result.
+        // Use only the known, ready bridge, and make at most one write attempt.
+        const bridge=pdaUid?window.flutter_inappwebview:null;
+        const native=bridge?._platformReady===true&&typeof bridge.callHandler==='function';
+        const reply=native?await bridge.callHandler('copyToClipboard',payload):await navigator.clipboard.writeText(payload);
+        if(attempt!==copyAttempt||!active()||routeNow()!==snapshotRoute||!settings.open||!riskHelp.open||!diagnostics.open||
+            report.value!==payload||report.hidden)return;
+        if(!native)setText(reportStatus,'Copied. Share it only if you want help finding the issue.');
+        else if(reply===null)setText(reportStatus,'Copy requested in Torn PDA. If paste is empty, select the report text.');
+      }catch(_){/* Keep the selectable text available; do not retry a clipboard write. */}
     });
     riskHelp=make('details');riskHelp.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources,diagnostics);
     riskHelp.addEventListener('toggle',()=>{if(!riskHelp.open)clearDiagnostics();});
@@ -2126,12 +2141,14 @@
       const hustlePhase=key==='hustling'&&['gather audience','demonstrate','hype'].includes(action);
       const burglaryPhase=key==='burglary'&&['case','burglarize','scout'].includes(action);
       const crackingPhase=key==='cracking'&&['crack','brute force'].includes(action);
-      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase){
+      const disposalPhase=key==='disposal'&&(action==='dispose'||action.startsWith('select '));
+      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
+          .filter(cue=>disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
+            crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
             genericActionHold(cue)||rewardActionHold(key,cue));
         if(holds.length)cues=[...new Set([...cues,...holds])].sort();
