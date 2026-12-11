@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.69
+// @version      0.13.0-beta.70
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.69';
+  const BUILD_VERSION='0.13.0-beta.70';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1736,7 +1736,17 @@
       .map(s=>s.match(verbs[key])?.[1]).filter(Boolean);
     return matches[0]||null;
   };
-  const anchor=()=>document.querySelector('.crime-root, #crimes-root') || document.querySelector('#mainContainer #main, #mainContainer [role="main"], main') || document.getElementById('mainContainer');
+  function anchor(){
+    const roots=[...document.querySelectorAll('.crime-root, #crimes-root')];
+    if(roots.length){
+      // Responsive and transitional layouts can leave a previous root in
+      // the document. Only one visible explicit crime root can own a press.
+      const live=roots.filter(visible);
+      return live.length===1?live[0]:null;
+    }
+    return document.querySelector('#mainContainer #main, #mainContainer [role="main"], main') ||
+      document.getElementById('mainContainer');
+  }
   let currentSettings=settingsFor('');
   const readSettings=key=>{
     try{return settingsFor(key,JSON.parse(localStorage.getItem(configKey(key))||'{}'));}
