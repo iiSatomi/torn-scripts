@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.83
+// @version      0.13.0-beta.84
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.83';
+  const BUILD_VERSION='0.13.0-beta.84';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2864,7 +2864,7 @@
     const lineOfCreditMerit=!covered&&key==='cardskimming'&&currentSettings.merit==='line-of-credit';
     const meritList=shoreMerit||spoiledMerit||passportMerit||slimMerit||pigMerit||notoriousMerit||crownMerit||zeroLiabilityMerit||lineOfCreditMerit?visibleActions(host,key,'merit'):undefined;
     const meritPick=covered||invalidSkill||!merit?.goal?null:choose(host,key,'merit',meritList);
-    const venueAdvice=!covered&&!picked&&!pinned&&['searchforcash','pickpocketing','graffiti','shoplifting'].includes(key)?
+    const venueAdvice=!covered&&!invalidSkill&&!picked&&!pinned&&['searchforcash','pickpocketing','graffiti','shoplifting'].includes(key)?
       recommendedChoice(key,list,config,skill):null;
     const venueHeld=!picked&&allVenueActionsHeld(key,list);
     const stage=covered?{state:'manual',title:'Close Torn\u2019s dialog first',reason:'No recommendation while a native dialog is open.'}:
@@ -3006,6 +3006,13 @@
   document.addEventListener('keydown',engage,true);
   window.addEventListener('hashchange',()=>{pinned=null;handoff='';clear();schedule();});
   window.addEventListener('popstate',()=>{pinned=null;handoff='';clear();schedule();});
+  // In modern WebViews, same-document pushState/replaceState can be
+  // observed without patching page APIs or polling. Keep the legacy
+  // hash/popstate signals and fresh checks for older WebViews.
+  window.navigation?.addEventListener('currententrychange',e=>{
+    if(!e.isTrusted||!armed||observedRoute===routeNow())return;
+    pinned=null;handoff='';clear();schedule();
+  });
   window.addEventListener('pagehide',()=>{
     armed=false;pinned=null;handoff='';
     // A cached document still needs fresh interaction. Keep any manual opt-out.
