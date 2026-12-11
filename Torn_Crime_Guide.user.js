@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.54
+// @version      0.13.0-beta.55
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.54';
+  const BUILD_VERSION='0.13.0-beta.55';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -765,14 +765,29 @@
     const props=rows.map(row=>{
       const cues=(row.cues||[]).map(normalize);
       const matches=rx=>cues.some(c=>rx.test(c));
+      const holds=cues.filter(burglaryHold);
       return {row,label:normalize(row.label),
         clear:matches(/^(?:status: )?all clear[.!]?$/),
         case:cues.some(burglaryNeedsCase),
-        blocked:cues.some(burglaryHold)};
+        holds,blocked:holds.length>0};
     });
     const casing=aim==='case', verb=casing?'case':'burglarize';
     const properties=props.filter(r=>['case','burglarize'].includes(r.row.action));
     const targets=properties.filter(r=>r.row.action===verb);
+    const allHeld=options=>options.length>0&&options.every(option=>option.blocked);
+    const holdLabels={
+      'too dangerous':'is too dangerous',expired:'has expired','target expired':'has expired',
+      unavailable:'is unavailable','not available':'is unavailable',cooldown:'is on cooldown',
+      'on cooldown':'is on cooldown',locked:'is locked',busy:'is busy','not enough nerve':'needs more Nerve'
+    };
+    const heldStage=(options,subject)=>{
+      // Use a closed set of explanations. Do not repeat private row text.
+      const labels=new Set(options.flatMap(option=>option.holds.map(cue=>
+        holdLabels[cue.replace(/^status: /,'').replace(/(?:[.!]|: .+)$/,'')])));
+      const detail=labels.size===1?[...labels][0]:null;
+      return make('not-ready','Torn shows a restriction',detail?
+        'Torn shows '+subject+' '+detail+'.':'Torn shows restrictions on '+subject+'.');
+    };
     const allowed=targets.filter(r=>r.label&&!/^(?:case|burglarize|scout|focused scout|target|unknown|sample target(?: \d+)?)$/.test(r.label)
       &&r.row.nerve===(casing?2:6)&&(casing?r.case&&!r.clear:r.clear&&!r.case)
       &&!properties.some(other=>other.label===r.label&&(other.blocked||(casing?other.clear:other.case))));
@@ -787,7 +802,8 @@
     if(forwardOnly&&single.length&&!verified.length)
       return make('manual','Verify the property in Torn','The game shows a matching property stage, but its enabled '+(casing?'2-nerve Case':'6-nerve Burglarize')+' control is not verified.');
     if(allowed.length)return make('manual','Choose a property in Torn','Multiple or conflicting property controls match. Choose the target yourself.');
-    if(casing)return make('unknown','Check the Case stage','Look for a current property that needs casing and its own enabled 2-nerve Case button.');
+    if(casing)return allHeld(targets)?heldStage(targets,'the matching Case option'):
+      make('unknown','Check the Case stage','Look for a current property that needs casing and its own enabled 2-nerve Case button.');
     if(properties.length){
       const prepared=burglaryStage(rows,{...settings,goal:'case'},skill,forwardOnly);
       if(prepared.choice||prepared.state==='manual')return prepared;
@@ -808,13 +824,30 @@
         }
       }
     }
-    if(targets.length&&targets.every(t=>t.blocked))return make('not-ready','No available property for this step','Torn shows a restriction on every matching property.');
+    if(allHeld(targets))return heldStage(targets,'the matching property');
+    if(properties.some(p=>p.clear&&p.case))return make('unknown','Property status conflicts',
+      'The same property shows conflicting All Clear and casing status.');
     if(properties.length)return make('unknown','Look for a current All Clear badge','Even 100% confidence is not the All Clear badge. Check the exact property in Torn.');
-    if(props.some(r=>r.row.action==='scout'&&r.row.nerve===3&&!r.blocked))return make('manual','Scout one district in Torn','Check the selected district before tapping Scout for 3 nerve. Focused Scout is a different 9-nerve action.');
+    const scoutControls=props.filter(r=>r.row.action==='scout'&&r.row.nerve===3);
+    if(allHeld(scoutControls))return heldStage(scoutControls,'Scout');
+    if(scoutControls.some(r=>!r.blocked))return make('manual','Scout one district in Torn','Check the selected district before tapping Scout for 3 nerve. Focused Scout is a different 9-nerve action.');
     return make('unknown','Check the Scouting stage','No ordinary Scout button or current property could be verified. Check your district and property list in Torn.');
   }
 
   // Torn Wiki: https://wiki.torn.com/wiki/Cracking. Foreground advice only.
+  const crackingStatusLabel=cue=>normalize(cue).replace(/^status:\s*/, '').replace(/[.!]$/, '').trim();
+  const crackingTerminal=new Set(['expired','job expired','job abandoned']);
+  const crackingRigHold=new Set(['rig overheated','overheated rig','rig power unavailable']);
+  const crackingActionHold=new Map([
+    ['locked','This job is locked.'],['job locked','This job is locked.'],
+    ['unavailable','This job is unavailable.'],['job unavailable','This job is unavailable.'],
+    ['not enough nerve','Torn shows not enough Nerve for this job.'],
+    ['action pending','An action is pending on this job.'],['action in progress','An action is in progress on this job.']
+  ]);
+  const crackingHoldCue=cue=>{
+    const label=crackingStatusLabel(cue);
+    return crackingTerminal.has(label)||crackingActionHold.has(label)||crackingRigHold.has(label);
+  };
   function crackingStage(rows,settings={},skill=null,forwardOnly=false){
     const {goal}=settingsFor('cracking',settings);
     const make=(state,title,reason,choice=null)=>({state,title,reason,choice});
@@ -825,13 +858,12 @@
       const label=normalize(row.label), cues=new Set((row.cues||[]).map(normalize));
       const has=(...labels)=>labels.some(s=>cues.has(s));
       // A short status wrapper can confirm an existing hold, never readiness.
-      const statusLabels=new Set([...cues].map(cue=>cue.replace(/^status:\s*/, '').replace(/[.!]$/, '').trim()));
-      const held=(...labels)=>labels.some(label=>statusLabels.has(label));
+      const statusLabels=new Set([...cues].map(crackingStatusLabel));
+      const held=labels=>[...statusLabels].find(label=>labels.has(label));
       if(!label||/^(?:crack|brute force|cracking|job|target|sample target(?: \d+)?)$/.test(label))
         return make('unknown',title,'Check the exact job and nerve cost on its own Torn control.');
       const duplicate=jobs.filter(r=>r.action===row.action&&normalize(r.label)===label).length!==1;
-      if(held('expired','job expired','job abandoned')||
-          has('locked','job locked','unavailable','job unavailable','not enough nerve','action pending','action in progress'))
+      if(held(crackingTerminal))
         return make('not-ready',title,'Torn shows a blocker on this particular job.');
       const evidenceCount=keys=>stageCount([...cues].filter(c=>!keys.includes(c)),keys);
       const chars=evidenceCount(['unrevealed characters','characters remaining','remaining characters']);
@@ -842,6 +874,8 @@
       if(chars.invalid||layers.invalid||shown&&(masked||encrypted)||masked&&chars.known&&chars.value===0||encrypted&&layers.known&&layers.value===0)
         return make('unknown',title,'The job has conflicting or unreadable stage cues. Check this row in Torn.');
       const done=shown||chars.known&&chars.value===0&&layers.known&&layers.value===0;
+      const currentHold=crackingActionHold.get(held(crackingActionHold));
+      if(currentHold)return {...make('not-ready',title,currentHold),finalReview:done};
       const needsFinalReview=()=>({...make('manual','Verify final Crack in Torn','A fully revealed job is visible, but its enabled 5-nerve final Crack control is not verified.'),finalReview:true});
       if(row.nerve!==(final?5:7))
         return final&&done?needsFinalReview():make('unknown',title,'Check the exact job and nerve cost on its own Torn control.');
@@ -855,7 +889,7 @@
       }
       if(done)return needsFinalReview();
       if(!(masked||encrypted))return make('unknown',title,'Verify unrevealed characters or remaining encryption on this exact job.');
-      if(held('rig overheated','overheated rig','rig power unavailable')&&!has('base computer available','base laptop available'))
+      if(held(crackingRigHold)&&!has('base computer available','base laptop available'))
         return make('manual',title,'Check the rig and any base computer fallback before spending 7 nerve.');
       if(duplicate)return make('manual',title,'Several controls use this job label. Check the exact row in Torn.');
       if(forwardOnly&&!shortcutAllowed('cracking',row,row))
@@ -2089,12 +2123,13 @@
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
       const hustlePhase=key==='hustling'&&['gather audience','demonstrate','hype'].includes(action);
       const burglaryPhase=key==='burglary'&&['case','burglarize','scout'].includes(action);
-      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase){
+      const crackingPhase=key==='cracking'&&['crack','brute force'].includes(action);
+      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>hustlePhase?hustlingWagerHold(cue):
+          .filter(cue=>crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
             genericActionHold(cue)||rewardActionHold(key,cue));
         if(holds.length)cues=[...new Set([...cues,...holds])].sort();
