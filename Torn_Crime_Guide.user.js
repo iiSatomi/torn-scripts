@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.61
+// @version      0.13.0-beta.62
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.61';
+  const BUILD_VERSION='0.13.0-beta.62';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1805,8 +1805,12 @@
     pinList.addEventListener('change',event=>{
       if(!event.isTrusted||document.hidden)return;
       const key=trimSettings();if(!key||key!==rendered||routeNow()!==observedRoute)return;
+      // The expired entry is a status. Only an explicit Automatic selection
+      // clears the pin; an unavailable option cannot silently pick a new row.
+      const value=pinList.value;
+      const choice=/^[1-9]\d*$/.test(value)?pinnedChoices[Number(value)-1]:null;
+      if(value!=='0'&&!choice)return;
       gesture=null;
-      const choice=pinnedChoices[Number(pinList.value)-1];
       pinned=choice?{key,rawRoute:routeNow(),choice}:null;
       update();
     });
@@ -1931,6 +1935,15 @@
     diagnostics.append(make('p','Shares only the build, crime, and button checks. Nothing is sent automatically.'),copyReport,report,reportStatus);
     let copyAttempt=0;
     const resetDiagnostics=()=>{copyAttempt++;report.hidden=true;report.value='';setText(reportStatus,'');};
+    const invalidateOnEdit=e=>{
+      if(!e.isTrusted||!active()||report.hidden||!e.target.matches('input,select'))return;
+      // Leave Help open but do not offer a stale report after a settings edit.
+      // A pending clipboard reply is also no longer allowed to change the UI.
+      resetDiagnostics();
+      setText(reportStatus,'Settings changed. Copy again for a fresh report.');
+    };
+    settings.addEventListener('input',invalidateOnEdit,true);
+    settings.addEventListener('change',invalidateOnEdit,true);
     clearDiagnostics=()=>{diagnostics.open=false;resetDiagnostics();};
     diagnostics.addEventListener('toggle',()=>{if(!diagnostics.open)resetDiagnostics();});
     settings.addEventListener('toggle',()=>{if(!settings.open)clearDiagnostics();});
@@ -2342,7 +2355,7 @@
     let index=pinned?list.findIndex(c=>c.button===pinned.choice.button&&shortcutFingerprint(c)===shortcutFingerprint(pinned.choice)):-1;
     if(pinned&&index<0){
       if(!pinList.querySelector('[value="expired"]')){
-        const expired=make('option','Chosen action expired');expired.value='expired';pinList.append(expired);
+        const expired=make('option','Chosen action unavailable');expired.value='expired';expired.disabled=true;pinList.append(expired);
       }
       pinList.value='expired';
       return;
