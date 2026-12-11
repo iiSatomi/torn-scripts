@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.53
+// @version      0.13.0-beta.54
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.53';
+  const BUILD_VERSION='0.13.0-beta.54';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -289,7 +289,7 @@
   const crimeHonors=Object.freeze({
     // https://wiki.torn.com/wiki/Awards#Crimes ; Arson: Torn forum thread 16510947.
     searchforcash:{"skill":"Pay Dirt","extras":[["spoiled-rotten","Spoiled Rotten","Merit only searches the Trash. Check your finds in Torn: Festering Chicken, Moldy Pizza, Rotten Apple, Smelly Cheese, Sour Milk, Spoiled Fish, and Stale Bread. Trash searches are usually most successful Sunday night into Monday morning (Torn time).","progress"],["shore-thing","Shore Thing","Find Sand by searching the Beach at low tide. Merit needs an enabled two-nerve Beach Search and a displayed reading of at least 70% low tide. A Metal Detector unlocks the Beach, a Bucket helps, and no unique star is needed.","progress"]]},
-    bootlegging:{"skill":"Box Office","extras":[["online-entrepreneur","Online Entrepreneur","Reach 10,000 online store customers in Torn. Setup requires Bootlegging skill 50, CMT2230 Web Design and Development, and a computer. Once open, keep it on and stocked with finished DVDs across genres. Direct sales and Collect funds do not add customers. Check the store's customer count in Torn."],["cinephile","Cinephile","Sell 10,000 DVDs of each genre. Direct and online store sales both count; copied or queued DVDs do not count. Tap the Bootlegging banner and look for DVD sales in the third stats panel."]]},
+    bootlegging:{"skill":"Box Office","extras":[["online-entrepreneur","Online Entrepreneur","Reach 10,000 online store customers in Torn. Setup requires Bootlegging skill 50, CMT2230 Web Design and Development, and a computer. Once open, keep it on and stocked with finished DVDs across genres. Direct sales and Collect funds do not add customers. Check the store's customer count in Torn.",null,"10,000 online customers. Store setup needs skill 50, CMT2230, and a computer."],["cinephile","Cinephile","Sell 10,000 DVDs of each genre. Direct and online store sales both count; copied or queued DVDs do not count. Tap the Bootlegging banner and look for DVD sales in the third stats panel.",null,"10,000 sold per genre. Check DVD sales in the Bootlegging banner."]]},
     graffiti:{"skill":"Let Us Spray","extras":[["fresh-blud","Fresh Blud","Reach Graffiti skill 70 and five stars (500 current tags) in one unlocked district. The wiki lists East Side, North Side and Red-Light District. The player guide also documents West Side and Residential District. Check Torn for the specific crew-joining unique; a generic star is not enough."],["urban-legend","Urban Legend","Reach five reputation stars in all seven districts. Merit considers all visible districts below five stars with verified paint and tag counts. Your preferred district still applies to Do.","reputation"]]},
     shoplifting:{"skill":"Retail Therapy","extras":[["notorious","Notorious","Get every store to 100% notoriety at the same time. The ordinary safety settings are not a plan for this honor."],["crown-jewel","Crown Jewel","Obtain the Cluster Ring from the Jewelry Store at skill 100 and 0% notoriety with cameras disabled and the guard off duty. Other uniques share those conditions. Try it manually in Torn and verify the honor there."]]},
     pickpocketing:{"skill":"Pocketeer","extras":[["pig-rustler","Pig Rustler","Try for the badge only on a running Police Officer with a unique outcome listed on the button. Allow this risky Merit attempt separately; it can fail or send you to jail. Do keeps its own risk setting.","unique"],["slim-pickings","Slim Pickings","For this honor, wait for an explicitly Skinny target and avoid ordinary Do on other marks. The guide does not count attempts as successes or infer your honor progress.","progress"]]},
@@ -757,6 +757,8 @@
     return pinCrime(key)||c===recommended;
   }
   // Torn Wiki: https://wiki.torn.com/wiki/Burglary. Foreground advice only.
+  const burglaryNeedsCase=cue=>/^(?:status: )?(?:needs casing|not yet cased|not all clear)[.!]?$/.test(cue);
+  const burglaryHold=cue=>/^(?:status: )?(?:too dangerous|expired|target expired|unavailable|not available|cooldown|on cooldown|locked|busy|not enough nerve)(?:[.!]|: .+)?$/.test(cue);
   function burglaryStage(rows,settings={},skill=null,forwardOnly=false){
     const aim=settingsFor('burglary',settings).goal;
     const make=(state,title,reason,choice=null)=>({state,title,reason,choice});
@@ -765,8 +767,8 @@
       const matches=rx=>cues.some(c=>rx.test(c));
       return {row,label:normalize(row.label),
         clear:matches(/^(?:status: )?all clear[.!]?$/),
-        case:matches(/^(?:status: )?(?:needs casing|not yet cased|not all clear)[.!]?$/),
-        blocked:matches(/^(?:status: )?(?:too dangerous|expired|target expired|unavailable|not available|cooldown|on cooldown|locked|busy|not enough nerve)(?:[.!]|: .+)?$/)};
+        case:cues.some(burglaryNeedsCase),
+        blocked:cues.some(burglaryHold)};
     });
     const casing=aim==='case', verb=casing?'case':'burglarize';
     const properties=props.filter(r=>['case','burglarize'].includes(r.row.action));
@@ -2086,12 +2088,15 @@
           /^(?:100|\d{1,2})(?:\.\d+)?$/.test(e.getAttribute('aria-valuenow')||'')
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
       const hustlePhase=key==='hustling'&&['gather audience','demonstrate','hype'].includes(action);
-      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase){
+      const burglaryPhase=key==='burglary'&&['case','burglarize','scout'].includes(action);
+      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>hustlePhase?hustlingWagerHold(cue):genericActionHold(cue)||rewardActionHold(key,cue));
+          .filter(cue=>hustlePhase?hustlingWagerHold(cue):
+            burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
+            genericActionHold(cue)||rewardActionHold(key,cue));
         if(holds.length)cues=[...new Set([...cues,...holds])].sort();
       }
       if(pocketHeader){
