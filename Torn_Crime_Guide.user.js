@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.74
+// @version      0.13.0-beta.75
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.74';
+  const BUILD_VERSION='0.13.0-beta.75';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1199,7 +1199,7 @@
     if(!match)return null;
     const start=Number(match[1]),end=Number(match[2]);
     if(start>end||start===1&&end===50)return null;
-    const counts={cells:0,rewards:0,failures:0,hazards:0,temptations:0};
+    const counts={cells:0,rewards:0,failures:0,hazards:0,temptations:0,sensitivities:0};
     let rest=match[3];
     while(rest){
       const token=/^(neutral|low reward|medium reward|high reward|failure|concern|hesitation|sensitivity|temptation)(?: ([1-9]\d?) times?)?(?: |$)/.exec(rest);
@@ -1211,6 +1211,7 @@
       if(token[1]==='failure')counts.failures+=n;
       if(['concern','hesitation','sensitivity'].includes(token[1]))counts.hazards+=n;
       if(token[1]==='temptation')counts.temptations+=n;
+      if(token[1]==='sensitivity')counts.sensitivities+=n;
       rest=rest.slice(token[0].length);
     }
     return counts.cells===end-start+1?{start,end,...counts}:null;
@@ -1245,9 +1246,12 @@
     // Torn Wiki /Scamming: Temptation can move the marker again. Count
     // only initial landings; never infer an ultimate position or payout here.
     const temptations=landing.filter(x=>x==='temptation').length;
-    const counts={cells:landing.length,rewards,failures,hazards,temptations,currentReward:isReward(cells[current])?cells[current]:null};
+    const sensitivities=landing.filter(x=>x==='sensitivity').length;
+    const counts={cells:landing.length,rewards,failures,hazards,temptations,sensitivities,currentReward:isReward(cells[current])?cells[current]:null};
     const summary=rewards+'/'+landing.length+' initial landing cells are reward cells; '+failures+' fail; '+hazards+' show other hazards. These are cell counts, not odds.'+
-      (temptations?' Temptation cells: '+temptations+'. Landing there can move the marker again, beyond the shown range. Final landing not predicted.':'');
+      (temptations?' Temptation cells: '+temptations+'. Landing there can move the marker again, beyond the shown range.':'')+
+      (sensitivities?' Sensitivity can move the marker backward.':'')+
+      (temptations||sensitivities?' Final landing not predicted.':'');
     if(failures||hazards)return preview('manual','Review risky landing cells',summary,counts);
     if(temptations)return preview('manual','Temptation can extend this move',summary,counts);
     return preview('manual',rewards?'Review the selected reply':'No reward cells within the shown range',summary,counts);
@@ -2333,17 +2337,29 @@
     if(!enabled(button))return '';
     const info=scamAnnouncement(button.getAttribute('aria-label'));
     if(!info)return '';
-    const notes=[];
-    if(info.failures)notes.push('failure');
-    if(info.hazards)notes.push('hazard');
-    if(info.temptations)notes.push('Temptation');
-    // These are possible initial landing cells, not odds or a promised payout.
-    // A failure can lose the mark; Temptation can shift the current marker again.
-    const consequence=info.failures?'A failure landing loses this target.':
-      info.temptations?'Landing on Temptation can move the marker again.':
-      !info.rewards&&!info.hazards?'No payout cells in this range.':'Review the reply in Torn.';
-    return 'Torn shows cells '+info.start+' to '+info.end+'. '+
-      (notes.length?'Includes: '+notes.join(', ')+'. ':'')+consequence;
+    // Keep the established initial-landing warnings when no Sensitivity is visible.
+    if(!info.sensitivities){
+      const notes=[];
+      if(info.failures)notes.push('failure');
+      if(info.hazards)notes.push('hazard');
+      if(info.temptations)notes.push('Temptation');
+      const consequence=info.failures?'A failure landing loses this target.':
+        info.temptations?'Landing on Temptation can move the marker again.':
+        !info.rewards&&!info.hazards?'No payout cells in this range.':'Review the reply in Torn.';
+      return 'Torn shows cells '+info.start+' to '+info.end+'. '+
+        (notes.length?'Includes: '+notes.join(', ')+'. ':'')+consequence;
+    }
+    // Initial landing cells only. Emforus's guide describes Sensitivity
+    // moving the marker back; neither shifting cell predicts a final position.
+    const effects=[];
+    const otherHazard=info.hazards>info.sensitivities;
+    const fourWarnings=otherHazard&&info.failures&&info.temptations;
+    if(info.failures)effects.push(fourWarnings?'Failure loses the target.':'A failure landing loses this target.');
+    if(info.temptations)effects.push(fourWarnings?'Temptation can shift again.':'Temptation can move the marker again.');
+    effects.push('Sensitivity can move the marker backward.');
+    if(otherHazard)effects.push('Other hazard cells.');
+    const range='cells '+info.start+' to '+info.end;
+    return (otherHazard?'Initial '+range:'Torn shows '+range)+'. '+effects.join(' ');
   }
   function visibleActions(root,key,slot='do'){
     const previous=readStyles;
