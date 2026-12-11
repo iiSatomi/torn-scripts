@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.78
+// @version      0.13.0-beta.79
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.78';
+  const BUILD_VERSION='0.13.0-beta.79';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1428,6 +1428,18 @@
       state:'not-ready',title:'Visible Searches are unavailable',choice:null,
       reason:'Each recognized Search shows a restriction. Check Torn for a pending action, cooldown, or missing nerve before trying again.'
     };
+    if(key==='searchforcash'&&config.goal==='progress'){
+      const exact=rows.filter(c=>shortcutAllowed(key,c,c));
+      const allowed=exact.filter(c=>skill===null||skill>=75||searchVenue(c.label)!=='fountain');
+      if(exact.length&&!allowed.length)return {
+        state:'not-ready',title:'Fountain needs skill 75',choice:null,check:'search skill below unlock',
+        reason:'The only verified Search is Fountain, which needs skill 75. Check the entered skill or wait for another option.'
+      };
+      if(allowed.length&&allowed.every(c=>!Number.isFinite(c.condition)||c.condition<0||c.condition>100))return {
+        state:'unknown',title:'Search opportunity not verified',choice:null,check:'search opportunity unreadable',
+        reason:'The guide found a Search button but could not verify its opportunity percentage. Check the percentage on that same row.'
+      };
+    }
     if(key==='pickpocketing'&&config.goal==='progress'&&rows.length&&rows.every(c=>
       c.action==='pickpocket'&&c.nativeCommit===true&&c.nerve===5&&blockedShortcut(c)))return {
       state:'not-ready',title:'Visible marks are unavailable',choice:null,
@@ -2939,7 +2951,7 @@
     // account data, or raw Torn text. Return the same render's decision.
     return covered?'Torn dialog open':invalidSkill?'invalid skill':
       forward?(authorized?'ready':'one-click off'):pinned?'selected action changed':
-      stage.state==='not-ready'?'stage not ready':stage.state==='manual'?'manual review':'missing evidence';
+      stage.check||(stage.state==='not-ready'?'stage not ready':stage.state==='manual'?'manual review':'missing evidence');
   }
   function schedule(){
     if(!armed||!active()||timer!==null)return;
