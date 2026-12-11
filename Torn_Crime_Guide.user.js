@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.87
+// @version      0.13.0-beta.88
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.87';
+  const BUILD_VERSION='0.13.0-beta.88';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2932,7 +2932,7 @@
     const nameOf=c=>c.action+' · '+c.label+' · '+(c.nerve===0?'setup':c.nerve+' N');
     go.disabled=!authorized||!forward;
     meritGo.disabled=!authorized||!meritForward;
-    const meritLabel=meritForward?nameOf(meritPick):merit?merit.title+' · '+meritStatus:'Choose an honor';
+    const meritLabel=meritForward?merit.title+': '+nameOf(meritPick):merit?merit.title+' · '+meritStatus:'Choose an honor';
     setText(compactDo,compactDoStatus({forward,authorized,choiceName:forward?nameOf(picked):'',
       stage,advisory:!!venueAdvice,handoff:handoffSlot==='do'?handoff:''}));
     compactMerit.hidden=!merit;
@@ -2958,7 +2958,11 @@
     // walkthroughs in Settings, and leave the normal Do decision alone.
     const targetedMerit=shoreMerit||pigMerit||slimMerit||spoiledMerit||zeroLiabilityMerit||passportMerit||crownMerit;
     const urbanMode=key==='graffiti'&&currentSettings.merit==='urban-legend';
-    const glance=urbanMode&&!covered&&!invalidSkill?
+    const skillHonorGlance=currentSettings.merit==='skill-100'&&!covered&&!invalidSkill&&skill!==null?
+      'Entered skill: '+skill+' / 100. '+(skill===100?'Verify the honor in Torn.':
+        !meritForward?'No verified progression action.':!authorized?'One-click is off.':''):'';
+    const glance=skillHonorGlance||(
+      urbanMode&&!covered&&!invalidSkill?
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
       notoriousMerit&&!invalidSkill?notoriousStatus(meritList,true):
       tekkers?tekkers.short:
@@ -2970,7 +2974,7 @@
       covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
         (meritContext.length<=115?meritContext:'See Settings for the current requirement.'):
-      meritForward&&!authorized?'One-click is off.':creditStatus;
+      meritForward&&!authorized?'One-click is off.':creditStatus);
     setText(compactMerit,merit?(handoffSlot==='merit'&&handoff?handoff+' ':'')+'Merit: '+meritLabel+
       (glance?' \u00b7 '+glance:''):'');
     const urban=!covered&&urbanMode?urbanLegendStatus(list):'';
