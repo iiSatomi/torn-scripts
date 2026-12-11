@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.66
+// @version      0.13.0-beta.67
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.66';
+  const BUILD_VERSION='0.13.0-beta.67';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -392,13 +392,14 @@
     const off=required.filter(k=>observed[k].size===1&&observed[k].has('off')).length;
     return {complete,contradictory,allOff:complete&&off===required.length,off};
   }
+  const paintHoldCue=s=>/^(?:no paint selected|no spray paint selected|no spray paint|no paint|(?:selected )?(?:spray )?paint (?:empty|unavailable|depleted|not selected|out of stock))$/.test(s);
   function paintSignals(cues){
     const visibleCounts=new Set();
     let yes=false,no=false;
     for(const cue of cues||[]){
       const s=normalize(cue);
       if(/^(?:selected )?(?:spray )?paint (?:ready|loaded|equipped)$/.test(s))yes=true;
-      if(/^(?:no paint selected|no spray paint selected|no spray paint|no paint|(?:selected )?(?:spray )?paint (?:empty|unavailable|depleted|not selected|out of stock))$/.test(s))no=true;
+      if(paintHoldCue(s))no=true;
       const m=s.match(/^(?:selected (?:spray )?paint(?:: [a-z][a-z -]{0,22})? \(|(?:loaded|selected) (?:spray )?paint(?: remaining)?: )(\d{1,3}(?:\.\d+)?)%(?:\))?$/);
       if(m&&Number(m[1])<=100)visibleCounts.add(Number(m[1]));
     }
@@ -2373,6 +2374,28 @@
             ?'notoriety: '+e.getAttribute('aria-valuenow')+'%':'']).filter(Boolean))].sort();
       const hustlePhase=key==='hustling'&&['gather audience','demonstrate','hype'].includes(action);
       const burglaryPhase=key==='burglary'&&['case','burglarize','scout'].includes(action);
+      if(key==='burglary'&&action==='scout'){
+        // Redacted native capture, Dec. 7: three category buttons, one
+        // selected class. This proves the district only, never a free slot
+        // or an empty board. That evidence is checked separately.
+        const selector='button[class^="targetCategoryButton__"],button[class*=" targetCategoryButton__"]';
+        const districtButtons=row?[...row.querySelectorAll(selector)].filter(button=>
+          button.closest(scope)===row&&visible(button)&&!button.closest(actionOverlay)&&!isCommit(button)):[];
+        if(districtButtons.length){
+          const names=['residential','commercial','industrial'];
+          const parsed=districtButtons.map(button=>{
+            const tokens=[...button.classList];
+            const zones=names.filter(zone=>tokens.some(token=>token.startsWith(zone+'__')));
+            const selected=tokens.some(token=>token.startsWith('selected__'));
+            const press=button.getAttribute('aria-pressed');
+            return {zone:zones.length===1?zones[0]:null,selected,
+              conflict:press!==null&&press!==String(selected)};
+          });
+          const selected=parsed.filter(p=>p.selected);
+          const unique=parsed.length===3&&parsed.every(p=>p.zone&&!p.conflict)&&new Set(parsed.map(p=>p.zone)).size===3&&selected.length===1;
+          cues.push('selected district: '+(unique?selected[0].zone:'unavailable'));
+        }
+      }
       const crackingPhase=key==='cracking'&&['crack','brute force'].includes(action);
       const disposalPhase=key==='disposal'&&(action==='dispose'||action.startsWith('select '));
       const searchItem=key==='searchforcash'&&action==='search'?searchAccessItems.get(searchVenue(label)):null;
@@ -2432,6 +2455,14 @@
           statuses.some(cue=>bootCopyBlankHolds.includes(cue))?'blanks':undefined;
       }
       if(key==='graffiti'){
+        // Redacted Dec. 7 capture identifies this as a paint selector, not
+        // a Spray control. Accept only explicit negative labels as vetoes.
+        const paintSelector='button[class^="sprayCanButton__"],button[class*=" sprayCanButton__"]';
+        const paintWarnings=row?[...row.querySelectorAll(paintSelector)].filter(b=>
+          b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay)&&!isCommit(b))
+          .flatMap(b=>[b.getAttribute('aria-label'),b.getAttribute('title')])
+          .map(s=>statusCueLabel(normalize(s))).filter(paintHoldCue):[];
+        if(paintWarnings.length)cues=[...new Set([...cues,...paintWarnings])].sort();
         // A visible count on this exact district row is useful for reputation.
         // Source: Lazy Crimes 2.1.6 public Graffiti layout. It is not paint readiness.
         const meters=evidence('[class^="tagsCount__"],[class*=" tagsCount__"]');
