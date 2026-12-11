@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.63
+// @version      0.13.0-beta.64
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.63';
+  const BUILD_VERSION='0.13.0-beta.64';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -258,7 +258,7 @@
     cracking:[['progress','Finish ready jobs first'],['reveal','Reveal remaining characters only'],['manual','Guide only; choose in Torn']],
     forgery:[['progress','Continue or start a project'],['low-cost','Low-cost progression'],['manual','Guide only; choose in Torn']],
     scamming:[['progress','Capitalize in payout zone'],['manual','Review reply choices manually']],
-    arson:[['progress','Collect completed jobs'],['manual','Review job setup manually']]
+    arson:[['progress','Collect completed jobs'],['manual','Review job setup manually'],['preserve','Preserve a job (manual)']]
   };
   const community={
     searchforcash:'16343473',bootlegging:'16341811',graffiti:'16344567',shoplifting:'16346491',
@@ -729,7 +729,8 @@
     }),
     arson: Object.freeze({
       progress:'Check for an enabled Collect (2 nerve) on the exact job. A finished-looking job may still be awaiting review. No starting or follow-up action is recommended.',
-      manual:'Open the job in Torn and review its listed objective and current phase. Do not infer a next action from the timer or job title alone.'
+      manual:'Open the job in Torn and review its listed objective and current phase. Do not infer a next action from the timer or job title alone.',
+      preserve:'Manual only: check your chosen job in Torn. Zero-nerve Inquire can carry an unopened job past the daily reset. A preserved job can block another copy from spawning.'
     })
   });
   function laterHelp(key, goal) {
@@ -1291,8 +1292,31 @@
     if(unavailable&&!unknown)return decision('not-ready','No confirmed eligible payout','The current target is outside a reward cell or Torn shows a restriction.');
     return decision('unknown','Check the current reward cell','The guide needs an exact 3-nerve Capitalize and the current marker in a reward cell. A projected landing range does not count.');
   }
+  // Emforus's in-game Arson guide, Torn forum 16510947: Inquire can keep a
+  // job past reset, but a preserved job can prevent its duplicate appearing.
+  const preservationCue=cue=>['unopened job','unopened','already preserved','job preserved','preserved',
+    'in progress','job started','already opened'].includes(statusCueLabel(cue));
+  function arsonPreservation(rows){
+    const manual=(title,reason,compactReason)=>({...decision('manual',title,reason),compactReason});
+    const generic=manual('Check the exact job in Torn',
+      'A manual zero-nerve Inquire can keep an unopened in-game job past the daily reset. A preserved job can prevent its duplicate spawning. This mode never forwards any action.',
+      'Check the exact job in Torn. Preserve mode is manual; no action is sent.');
+    const offers=rows.filter(c=>c.action==='inquire'&&exactStageLabel(c));
+    if(offers.length!==1)return generic;
+    const row=offers[0],cues=(row.cues||[]).map(c=>statusCueLabel(normalize(c)));
+    const open=cues.some(c=>['unopened job','unopened'].includes(c));
+    const saved=cues.some(c=>['already preserved','job preserved','preserved'].includes(c));
+    if(row.nerve!==0||open===saved||cues.some(c=>['in progress','job started','already opened'].includes(c)))return generic;
+    if(saved)return {...decision('not-ready','Already preserved','No action needed for this in-game job.'),compactReason:'Already preserved. No action needed.'};
+    if(row.nativeCommit!==true||blockedShortcut(row))return generic;
+    return manual('Unopened job shown',
+      'Inquire manually in Torn (0 nerve) only if you want to keep this job into tomorrow. Keeping it can prevent a duplicate from spawning.',
+      'Unopened job shown. Use Inquire manually in Torn (0 nerve) if you want to keep it past the reset.');
+  }
   function arsonStage(rows,settings={}){
-    if(settingsFor('arson',settings).goal==='manual')return decision('manual','Review the current job in Torn',
+    const goal=settingsFor('arson',settings).goal;
+    if(goal==='preserve')return arsonPreservation(rows);
+    if(goal==='manual')return decision('manual','Review the current job in Torn',
       'This guide only checks clearly available rewards. It does not suggest or perform setup actions.');
     const sameAction=rows.filter(c=>c.action==='collect'&&exactStageLabel(c));
     const candidates=sameAction.filter(c=>c.nerve===2);
@@ -1312,7 +1336,29 @@
       return decision('manual','Choose the exact job in Torn','More than one Collect could match. Review the job yourself.');
     if(known.length===1)return decision('ready','Collect reward · '+known[0].label,
       'Torn explicitly shows this reward can be collected for 2 nerve.',known[0]);
-    if(unavailable&&!unknown)return decision('not-ready','Reward is not ready','Torn shows a hold or an ineligible reward. Check the job\u2019s current status.');
+    if(unavailable&&!unknown){
+      // Only give a specific payout state for one exact job. A different row,
+      // conflicting states, or another kind of hold should not pick the story.
+      if(candidates.length===1&&sameAction.length===1){
+        const cues=(candidates[0].cues||[]).map(c=>statusCueLabel(normalize(c)));
+        const labels=[
+          ['awaiting review','pending review','under review','review pending','reward pending','pending reward'],
+          ['already collected','reward collected'],
+          ['failed','job failed']
+        ];
+        const groups=labels.map(group=>cues.some(c=>group.includes(c)));
+        if(groups.filter(Boolean).length===1){
+          const explanations=[
+            ['Awaiting review','The reward is awaiting review and is not available yet.'],
+            ['Already collected','Reward already collected. No action needed.'],
+            ['Job failed','This job failed. No reward is ready to collect.']
+          ];
+          const [title,reason]=explanations[groups.indexOf(true)];
+          return {...decision('not-ready',title,reason),compactReason:reason};
+        }
+      }
+      return decision('not-ready','Reward is not ready','Torn shows a hold or an ineligible reward. Check the job\u2019s current status.');
+    }
     // Inquire/Breach identify the in-game job offer, not a reward or a
     // verified setup stage. Give read-only guidance without selecting it.
     const offers=rows.filter(c=>['inquire','breach'].includes(c.action)&&exactStageLabel(c));
@@ -2210,12 +2256,14 @@
       const searchItem=key==='searchforcash'&&action==='search'?searchAccessItems.get(searchVenue(label)):null;
       const skimmerPhase=key==='cardskimming'&&['install skimmer','recover skimmer'].includes(action);
       const venuePhase=venueAttempts[key]===action;
-      if(venuePhase||searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
+      const preserveOffer=key==='arson'&&currentSettings.goal==='preserve'&&action==='inquire';
+      if(preserveOffer||venuePhase||searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>venuePhase?(venueHoldCue(cue)||!!searchItem&&searchAccessCue(cue,searchItem)):
+          .filter(cue=>preserveOffer?(preservationCue(cue)||genericActionHold(cue)):
+            venuePhase?(venueHoldCue(cue)||!!searchItem&&searchAccessCue(cue,searchItem)):
             skimmerPhase?skimmerStageHold(action,normalizedStageTarget({label}),cue):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
             crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
