@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.76
+// @version      0.13.0-beta.77
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.76';
+  const BUILD_VERSION='0.13.0-beta.77';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1821,6 +1821,19 @@
       (first?'':' \u00b7 See Settings.');
   }
 
+  let handoffTimer=null;
+  function showHandoff(slot,message){
+    handoffSlot=slot;handoff=message;
+    if(handoffTimer!==null)clearTimeout(handoffTimer);
+    // This dismisses display feedback only. It never repeats a game action.
+    handoffTimer=setTimeout(()=>{
+      handoffTimer=null;
+      if(!handoff)return;
+      handoff='';
+      if(armed&&active()&&panel?.isConnected)update();
+    },8000);
+  }
+
   function init(){
     panel=make('section'); panel.id='tcg-panel';
     panel.setAttribute('aria-label','Torn Crime Guide');
@@ -1987,8 +2000,8 @@
         if(!authorized||!shortcutAllowed(key,fresh,fresh)||!canDispatch({trusted:e.isTrusted,detail:e.detail,focused:active(),modal:modalOpen(),pending,
             recent,expected,current:fresh,routeKey:key,rawRoute:routeNow(),slot})){
           if(e.isTrusted&&active()){
-            handoffSlot=slot;handoff=pending||recent?'No action sent. Wait a moment and check the last result before tapping again.':
-              'No action sent. The option changed, is busy, or needs review.';
+            showHandoff(slot,pending||recent?'No action sent. Wait a moment and check the last result before tapping again.':
+              'No action sent. The option changed, is busy, or needs review.');
             update();
           }
           return;
@@ -1997,7 +2010,7 @@
         go.disabled=meritGo.disabled=true;
         try {
           fresh.button.click(); // One exact native control, synchronously inside one trusted press.
-          handoffSlot=slot;handoff='Passed one press to Torn. Check Torn\u2019s result before tapping again.';
+          showHandoff(slot,'Passed one press to Torn. Check Torn\u2019s result before tapping again.');
         } finally {
           inClick=false; update();
         }
