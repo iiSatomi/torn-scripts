@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.75
+// @version      0.13.0-beta.76
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.75';
+  const BUILD_VERSION='0.13.0-beta.76';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2749,7 +2749,10 @@
       input.addEventListener('change',e=>{
         if(!e.isTrusted||document.hidden)return;
         const value=input.value===''?null:Number(input.value);
-        if(value===null||Number.isInteger(value)&&value>=min&&value<=max)saveSettings(key,{[k]:value});
+        // A partially typed number can expose an empty value while invalid.
+        // Only a valid, deliberately cleared field should reset to automatic.
+        if(input.validity.valid&&(value===null||Number.isInteger(value)&&value>=min&&value<=max))
+          saveSettings(key,{[k]:value});
         input.value=String(currentSettings[k]??'');
       });
       field(caption,input);
