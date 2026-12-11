@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.84
+// @version      0.13.0-beta.85
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.84';
+  const BUILD_VERSION='0.13.0-beta.85';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2127,6 +2127,14 @@
   }
   const actionOverlay='#tcg-panel,dialog,[role="dialog"],[aria-modal="true"]';
   const actionControl='button,[role="button"]';
+  function visibleActionRow(row,control,key){
+    if(visible(row))return true;
+    // display:contents removes only the row's own CSS box. Accept it as
+    // ownership evidence only for an exact, visible descendant commit.
+    if(!control.matches('button')||!row.contains(control)||!nativeCommitOf(control,key)||!visible(control))return false;
+    const style=computedStyle(row);
+    return style.display==='contents'&&style.visibility==='visible'&&!transparent(style);
+  }
   const buttons=root=>[...root.querySelectorAll(actionControl)]
     .filter(b=>enabled(b)&&!b.closest(actionOverlay));
   const rowSelector='.crime-option,li,[role="listitem"],article';
@@ -2150,7 +2158,7 @@
     const row=control.closest(searchVirtualRow);
     const list=row?.closest(searchVirtualList);
     const crime=list?.closest(searchCurrentCrime);
-    if(!row||!list||!crime||!root.contains(row)||!visible(row))return undefined;
+    if(!row||!list||!crime||!root.contains(row)||!visibleActionRow(row,control,'searchforcash'))return undefined;
     const owns=el=>el.closest(searchVirtualRow)===row&&visible(el)&&!el.closest(actionOverlay);
     const cards=[...row.querySelectorAll('.crime-option')].filter(owns);
     const card=cards.length===1?cards[0]:null;
@@ -2439,7 +2447,7 @@
       if(mobileParts===null)continue;
       const scope=mobileParts?searchVirtualRow:key==='searchforcash'?'[class^="sections___"],[class*=" sections___"],'+rowSelector:rowSelector;
       const row=mobileParts?.row||n.closest(scope);
-      if(row && (!root.contains(row)||!visible(row)))continue;
+      if(row && (!root.contains(row)||!visibleActionRow(row,n,key)))continue;
       // Some layouts split the title and native button into adjacent groups.
       // Evidence may come only from the one title card within this virtual row.
       const owned=e=>visible(e)&&e.closest(scope)===row&&
