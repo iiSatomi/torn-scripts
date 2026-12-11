@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.60
+// @version      0.13.0-beta.61
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.60';
+  const BUILD_VERSION='0.13.0-beta.61';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -753,6 +753,13 @@
   const genericActionHold=cue=>
     /^(?:status: )?(?:locked|unavailable|expired|closed|cooldown|on cooldown|busy|action pending|not enough nerve)(?:[.!]|: .+)?$/.test(normalize(cue));
   const blockedShortcut=row=>(row?.cues||[]).some(genericActionHold);
+  const venueAttempts={searchforcash:'search',pickpocketing:'pickpocket',graffiti:'spray',shoplifting:'shoplift'};
+  const venueHoldCue=cue=>genericActionHold(cue)&&!statusCueLabel(cue).includes(':');
+  function allVenueActionsHeld(key,rows){
+    if(!Object.hasOwn(venueAttempts,key))return false;
+    const attempts=rows.filter(c=>c.nativeCommit&&c.action===venueAttempts[key]);
+    return attempts.length>0&&attempts.every(blockedShortcut);
+  }
   const rewardActionHold=(key,cue)=>key==='arson'?
     /^(?:status: )?(?:awaiting review|pending review|under review|review pending|reward pending|pending reward|pending|in progress|failed|job failed|requirements not met|job requirements not met|reward not ready|reward unavailable|not eligible|not owned|job belongs to another player|not yours|already collected|reward collected|blocked)(?:[.!]|: .+)?$/.test(cue):
     key==='scamming'&&/^(?:status: )?(?:concern|concern raised|hesitation|hesitation active|hesitating|target hesitating|pending|target closed|target gone|blocked)(?:[.!]|: .+)?$/.test(cue);
@@ -1602,7 +1609,7 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
+    module.exports={allVenueActionsHeld,compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
   }
   const transparent=style=>style.opacity==='0'&&style.display!=='contents';
   // One synchronous read pass can reuse style handles shared by many rows.
@@ -2172,12 +2179,13 @@
       const disposalPhase=key==='disposal'&&(action==='dispose'||action.startsWith('select '));
       const searchItem=key==='searchforcash'&&action==='search'?searchAccessItems.get(searchVenue(label)):null;
       const skimmerPhase=key==='cardskimming'&&['install skimmer','recover skimmer'].includes(action);
-      if(searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
+      const venuePhase=venueAttempts[key]===action;
+      if(venuePhase||searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>searchItem?searchAccessCue(cue,searchItem):
+          .filter(cue=>venuePhase?(venueHoldCue(cue)||!!searchItem&&searchAccessCue(cue,searchItem)):
             skimmerPhase?skimmerStageHold(action,normalizedStageTarget({label}),cue):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
             crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
@@ -2456,11 +2464,14 @@
     const meritPick=covered||invalidSkill||!merit?.goal?null:choose(host,key,'merit',meritList);
     const venueAdvice=!covered&&!picked&&!pinned&&['searchforcash','pickpocketing','graffiti','shoplifting'].includes(key)?
       recommendedChoice(key,list,config,skill):null;
+    const venueHeld=!picked&&allVenueActionsHeld(key,list);
     const stage=covered?{state:'manual',title:'Close Torn\u2019s dialog first',reason:'No recommendation while a native dialog is open.'}:
       invalidSkill?{state:'unknown',title:'Check the crime skill',reason:skillCorrection}:
       key==='shoplifting'&&config.goal==='crown-jewel'?{state:'manual',title:'Review Crown Jewel in Torn',reason:crownJewelBlocker(list,skill)}:
       pinned&&!picked?{state:'unknown',title:'Selected option changed',reason:'Choose again or switch to automatic recommendations.'}:
       pinned&&picked?venueResult(key,list,picked,config,true):
+      venueHeld?{state:'not-ready',title:'No recognized action is available',
+        reason:'Torn marks every recognized action unavailable. Check the status on the crime page.'}:
       venueAdvice?{state:'manual',title:'Review '+venueAdvice.label,
         reason:'This option matches your strategy, but its exact Torn action is not verified. Check it in the game.'}:
       stageDecision(key,list,config,skill,true)||venueResult(key,list,picked,config,false,skill);
