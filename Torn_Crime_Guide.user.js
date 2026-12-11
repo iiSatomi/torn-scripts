@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.57
+// @version      0.13.0-beta.58
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.57';
+  const BUILD_VERSION='0.13.0-beta.58';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -747,12 +747,24 @@
   const rewardActionHold=(key,cue)=>key==='arson'?
     /^(?:status: )?(?:awaiting review|pending review|under review|review pending|reward pending|pending reward|pending|in progress|failed|job failed|requirements not met|job requirements not met|reward not ready|reward unavailable|not eligible|not owned|job belongs to another player|not yours|already collected|reward collected|blocked)(?:[.!]|: .+)?$/.test(cue):
     key==='scamming'&&/^(?:status: )?(?:concern|concern raised|hesitation|hesitation active|hesitating|target hesitating|pending|target closed|target gone|blocked)(?:[.!]|: .+)?$/.test(cue);
+  // Search for Cash Wiki: these are access items, not generic enhancers.
+  // Only an explicit missing/unavailable cue on the matching venue is a veto.
+  const searchAccessItems=new Map([['beach','Metal Detector'],['cemetery','Cemetery Key']]);
+  const searchVenue=s=>normalize(s).replace(/^search the /,'');
+  const searchAccessCue=(cue,item)=>{
+    const m=normalize(cue).match(/^(?:status: )?(?:(?:missing (?:the )?|no |not available: )(metal detector|cemetery key)|(metal detector|cemetery key)(?: missing| unavailable))[.!]?$/);
+    return !!m&&(m[1]||m[2])===normalize(item);
+  };
+  const missingSearchItem=row=>{
+    const item=searchAccessItems.get(searchVenue(row?.label));
+    return item&&row.cues?.some(cue=>searchAccessCue(cue,item))?item:null;
+  };
   const pinCrime=key=>key==='searchforcash'||key==='pickpocketing';
   const shortcutSupported=key=>Object.hasOwn(shortcutActions,key);
   function shortcutAllowed(key,c,recommended){
     if(!shortcutSupported(key)||c?.nativeCommit!==true||!c.button||!Object.hasOwn(shortcutActions[key],c.action)||
       ![shortcutActions[key][c.action]].flat().includes(c.nerve))return false;
-    if(blockedShortcut(c))return false;
+    if(blockedShortcut(c)||key==='searchforcash'&&missingSearchItem(c))return false;
     if(key==='cardskimming'&&c.action==='install skimmer'&&!skimmerInstallShortcuts.has(normalizedStageTarget(c)))return false;
     return pinCrime(key)||c===recommended;
   }
@@ -1314,6 +1326,11 @@
       reason:'Do is pinned to this exact option. Choose Automatic recommendations to use your strategy again.'};
     if(picked)return {state:'ready',title:picked.action+' · '+picked.label,choice:picked,
       reason:'Current page evidence matches the selected strategy. This is not a success prediction.'};
+    if(key==='searchforcash'&&['progress','unique'].includes(config.goal)&&rows.length&&rows.every(missingSearchItem)){
+      const names=[...new Set(rows.map(missingSearchItem))].join(' or ');
+      return {state:'not-ready',title:'Required Search item missing',choice:null,
+        reason:'Torn shows a missing '+names+' for '+(rows.length===1?'this '+searchVenue(rows[0].label)+' search.':'the visible searches.')};
+    }
     if(key==='searchforcash'&&config.goal==='progress'&&rows.length&&rows.every(c=>
       c.action==='search'&&c.nativeCommit===true&&c.nerve===2&&blockedShortcut(c)))return {
       state:'not-ready',title:'Visible Searches are unavailable',choice:null,
@@ -1546,7 +1563,7 @@
     }
     const candidates=key==='graffiti'&&config.merit==='urban-legend'?list.filter(c=>shortcutAllowed(key,c,c)):list;
     const staged=stageDecision(key,candidates,config,skill,verifiedVenueOnly);
-    const ready=candidates.filter(c=>!blockedShortcut(c)&&
+    const ready=candidates.filter(c=>!blockedShortcut(c)&&(key!=='searchforcash'||!missingSearchItem(c))&&
       (!verifiedVenueOnly||shortcutAllowed(key,c,c)));
     // Do not let an unavailable high-ranked venue mask a ready alternative.
     // Keep the full list for staged crimes, where rows also carry phase evidence.
@@ -2142,12 +2159,13 @@
       const burglaryPhase=key==='burglary'&&['case','burglarize','scout'].includes(action);
       const crackingPhase=key==='cracking'&&['crack','brute force'].includes(action);
       const disposalPhase=key==='disposal'&&(action==='dispose'||action.startsWith('select '));
-      if((key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
+      const searchItem=key==='searchforcash'&&action==='search'?searchAccessItems.get(searchVenue(label)):null;
+      if(searchItem||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
+          .filter(cue=>searchItem?searchAccessCue(cue,searchItem):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
             crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
             genericActionHold(cue)||rewardActionHold(key,cue));
@@ -2223,8 +2241,11 @@
         ['begin forgery','continue forgery','work on forgery'].includes(action);
       // An explicitly active project survives a disabled/busy render as
       // conflict evidence only, so an old Begin card cannot replace its work.
-      const activeWorkHold=inspectForgeryWork&&isForgeryWork(action)&&forgeryProjects.has(projectName(label))&&
-        forgeryActiveProof(cues)&&nativeCommitOf(n,key)?.action===action&&(busy||!enabled(n));
+      const exactUnavailableWork=inspectForgeryWork&&isForgeryWork(action)&&forgeryProjects.has(projectName(label))&&
+        (busy||!enabled(n))&&nativeCommitOf(n,key)?.action===action;
+      const activeStatus=cue=>/^(?:status: )?(?:in progress|active project|project in progress)[.!]?$/.test(cue);
+      const activeWorkHold=exactUnavailableWork&&(forgeryActiveProof(cues)||cues.some(activeStatus)||
+        evidence('[role="status"],[role="alert"]').some(el=>activeStatus(normalize(foregroundText(el,row,scope)))));
       if(inspectForgeryWork&&!passportOnly&&(busy||!enabled(n))&&!activeWorkHold)continue;
       const workUnavailable=activeWorkHold||passportControl&&(busy||!enabled(n));
       if(busy&&(preserveVenueConflicts||preserveRewardConflicts||bootSale))cues.push('status: busy');
