@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.71
+// @version      0.13.0-beta.72
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.71';
+  const BUILD_VERSION='0.13.0-beta.72';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1102,6 +1102,9 @@
   }
   const disposalJobHold=cue=>/^(?:status: )?(?:job )?(?:completed|complete|finished|already attempted|expired|locked|unavailable|supplies missing|missing supplies|not enough nerve|pending|busy)(?:[.!]|: .+)?$/.test(normalize(cue));
   const disposalAcidHold=cue=>/^(?:status: )?(?:(?:missing|no|not enough) (?:hydrochloric )?acid|(?:hydrochloric )?acid(?::)? (?:missing|unavailable|required but unavailable))[.!]?$/.test(normalize(cue));
+  // The Torn Disposal wiki lists a Disposable Mask as a per-attempt
+  // requirement for Biological Waste. Only an exact same-row hold vetoes it.
+  const disposalMaskHold=cue=>/^(?:status: )?(?:(?:missing|no|not enough) disposable masks?|disposable masks?(?::)? (?:missing|unavailable|required but unavailable))[.!]?$/.test(normalize(cue));
   function disposalStage(rows=[],settings={}){
     const {goal,merit}=settingsFor('disposal',settings);
     if(goal==='manual')return decision('manual','Review Disposal in Torn','Manual mode does not send any action.');
@@ -1116,7 +1119,7 @@
     }
     // Prefer a verified paid commit before selecting a method on a different job.
     const setup=[];
-    let debrisNeedsTool=false,selectionConflict=false,methodConflict=false,jobConflict=false,jobHeld=false,acidBlocked=false;
+    let debrisNeedsTool=false,selectionConflict=false,methodConflict=false,jobConflict=false,jobHeld=false,acidBlocked=false,maskBlocked=false;
     for(const [job,options] of order){
       const method=disposalPreference[job], cost=disposalCost[method];
       if(options.some(c=>c.ambiguousDisposalJob)){jobConflict=true;continue;}
@@ -1131,6 +1134,9 @@
       const blocked=c=>c.cues?.some(disposalJobHold);
       if(method==='dissolve'&&options.some(c=>c.cues?.some(disposalAcidHold))){
         acidBlocked=true;continue;
+      }
+      if(job==='biological waste'&&options.some(c=>c.cues?.some(disposalMaskHold))){
+        maskBlocked=true;continue;
       }
       if(options.some(blocked)){jobHeld=true;continue;}
       if(honor&&options.some(blockedShortcut))continue;
@@ -1159,6 +1165,8 @@
     }
     if(acidBlocked)return decision('not-ready','Hydrochloric Acid missing',
       'Torn shows missing or unavailable acid on this job. Check supplies before using Dissolve.');
+    if(maskBlocked)return decision('not-ready','Disposable Mask missing',
+      'Torn shows the Disposable Mask is missing or unavailable for this job.');
     if(methodConflict)return decision('unknown','Check the selected method',
       'Disposal method selection disagrees. Check the method in Torn before spending nerve.');
     if(honor)return decision('unknown','No verified Dead Body action',
@@ -2140,6 +2148,31 @@
       'exact-enabled':'A Torn attempt button was recognized, but its target could not be verified.'
     })[nativeAttemptState(root,key)];
   }
+  // Public Torn Wiki /Burglary illustration: Locate (9 nerve) sits next
+  // to Scout (3 nerve), with a "Select a property..." placeholder.
+  // Read-only: never register Locate as a shortcut.
+  function homingReadout(host){
+    const controls=[...host.querySelectorAll('button')].filter(n=>visible(n)&&!n.closest(actionOverlay));
+    const exactLocate=n=>{
+      if(!isCommit(n))return false;
+      const name=normalize(n.getAttribute('aria-label'));
+      const text=normalize(foregroundText(n));
+      const named=/^locate,? 9 nerve$/.test(name);
+      const shown=/^locate ?9(?: nerve)?$/.test(text);
+      return (named||shown&&(!name||name==='locate'))&&
+        !(/^locate ?[0-9]/.test(text)&&!shown);
+    };
+    const located=controls.filter(exactLocate);
+    if(located.length!==1)return '';
+    const [locate]=located,row=locate.closest(rowSelector);
+    if(!row||!host.contains(row)||controls.filter(n=>n.closest(rowSelector)===row&&nativeCommitOf(n,'burglary')?.action==='scout').length!==1)return '';
+    const placeholders=controls.filter(n=>n.closest(rowSelector)===row&&!isCommit(n)&&
+      /^select a property(?:\.\.\.|\u2026)?$/.test(normalize(n.getAttribute('aria-label')||foregroundText(n))));
+    const ready=enabled(locate)&&!locate.closest('[aria-busy="true"]');
+    if(placeholders.length===1&&!ready)return 'Choose a previously burgled property in Torn to enable Locate. Ordinary Scout does not count.';
+    if(!placeholders.length&&ready)return 'Locate is enabled for Focused Scouting (9 nerve). Press it in Torn yourself.';
+    return '';
+  }
   // Torn Wiki /Hustling: Technique is individual to each game. Use only
   // explicit same-row readings; an absent value is not zero or an award.
   function tekkersReadout(host) {
@@ -2464,7 +2497,7 @@
           .filter(cue=>forgeryPhase?(genericActionHold(cue)||(isForgeryWork(action)?forgeryStepHold(cue):forgeryStartHold(cue))):
             preserveOffer?(preservationCue(cue)||genericActionHold(cue)):
             venuePhase?(venueHoldCue(cue)||!!searchItem&&searchAccessCue(cue,searchItem)):
-            skimmerPhase?skimmerStageHold(action,normalizedStageTarget({label}),cue):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
+            skimmerPhase?skimmerStageHold(action,normalizedStageTarget({label}),cue):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)||normalize(label)==='biological waste'&&disposalMaskHold(cue)):
             crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
             genericActionHold(cue)||rewardActionHold(key,cue));
@@ -2784,6 +2817,7 @@
       stage,advisory:!!venueAdvice,handoff:handoffSlot==='do'?handoff:''}));
     compactMerit.hidden=!merit;
     const creditStatus=lineOfCreditMerit?lineOfCreditStatus(meritList):'';
+    const homing=key==='burglary'&&currentSettings.merit==='homing'&&!covered&&!invalidSkill?homingReadout(host):'';
     const tekkers=key==='hustling'&&currentSettings.merit==='tekkers'&&!covered&&!invalidSkill?tekkersReadout(host):null;
     const guessProgress=key==='cracking'&&currentSettings.merit==='character-assassination'&&!covered&&!invalidSkill?
       characterGuessReadout(host):'';
@@ -2806,6 +2840,7 @@
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
       notoriousMerit&&!invalidSkill?notoriousStatus(meritList,true):
       tekkers?tekkers.short:
+      homing?homing:
       guessProgress?guessProgress:
       cinephile?cinephile.short:
       merit?.glance&&!merit.goal&&!covered&&!invalidSkill?merit.glance:
@@ -2819,7 +2854,7 @@
     const slimCaution=slimMerit?(forward&&picked.button!==meritPick?.button?
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
       !meritForward?'Wait for a clearly identified Skinny target.':''):'';
-    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,tekkers?.full,guessProgress,cinephile?.full,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
+    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,homing,tekkers?.full,guessProgress,cinephile?.full,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
     const doTarget=forward?picked:stage.choice;
     const mark=doTarget?.button||null;
     shownDoTarget=mark?arm('do',doTarget):null;
