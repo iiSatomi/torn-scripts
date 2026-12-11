@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.68
+// @version      0.13.0-beta.69
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.68';
+  const BUILD_VERSION='0.13.0-beta.69';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1116,10 +1116,11 @@
     }
     // Prefer a verified paid commit before selecting a method on a different job.
     const setup=[];
-    let debrisNeedsTool=false,selectionConflict=false,jobConflict=false,jobHeld=false,acidBlocked=false;
+    let debrisNeedsTool=false,selectionConflict=false,methodConflict=false,jobConflict=false,jobHeld=false,acidBlocked=false;
     for(const [job,options] of order){
       const method=disposalPreference[job], cost=disposalCost[method];
       if(options.some(c=>c.ambiguousDisposalJob)){jobConflict=true;continue;}
+      if(options.some(c=>c.methodConflict)){methodConflict=true;continue;}
       if(honor&&options.some(c=>c.ambiguousJob))continue;
       const debris=job==='building debris';
       if(debris&&options.some(c=>c.ambiguousDebrisJob))continue;
@@ -1158,6 +1159,8 @@
     }
     if(acidBlocked)return decision('not-ready','Hydrochloric Acid missing',
       'Torn shows missing or unavailable acid on this job. Check supplies before using Dissolve.');
+    if(methodConflict)return decision('unknown','Check the selected method',
+      'Disposal method selection disagrees. Check the method in Torn before spending nerve.');
     if(honor)return decision('unknown','No verified Dead Body action',
       'Only the exact Dead Body job and its Dissolve method qualify. Check the job and supplies in Torn; no other job will be chosen.');
     if(jobConflict)return decision('manual','Choose the exact job in Torn',
@@ -1706,10 +1709,12 @@
     if(!methodChip(button))return null;
     const method=normalize(button.getAttribute('aria-label')||button.textContent);
     if(!Object.hasOwn(disposalCost,method))return null;
-    const state=button.getAttribute('aria-pressed')??button.getAttribute('aria-selected');
-    if(state!==null&&!['true','false'].includes(state))return null;
-    const selected=state==='true'||button.matches('.selected,[class*="selected___"]');
-    return {action:'select '+method,method,methodSelected:selected,setup:true};
+    const states=[button.getAttribute('aria-pressed'),button.getAttribute('aria-selected')].filter(s=>s!==null);
+    const visual=button.matches('.selected,[class*="selected___"]');
+    const conflict=states.some(s=>!['true','false'].includes(s))||new Set(states).size>1||
+      (visual&&states.includes('false'));
+    return {action:'select '+method,method,methodSelected:!conflict&&(visual||states.includes('true')),
+      methodConflict:conflict,setup:true};
   }
   const actionOf=(button,key)=>{
     // Selectors are not commit controls, even if their label and CSS look close.
@@ -2546,10 +2551,14 @@
       const candidate={action,...(tide!==null?{beachTide:tide}:{}),unique:Boolean(publicUnique || native?.unique),
         ...(key==='pickpocketing'?{nativeUnique:native?.unique===true}:{}),label:label||action,condition:rates.length===1?rates[0]:null,
         notoriety,cues,allClear:cues.includes('all clear'),button:n};
-      if(key==='disposal'&&row&&native&&!native.setup){
-        const selected=[...row.querySelectorAll('button')].filter(b=>b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay))
-          .map(disposalOption).filter(s=>s?.methodSelected);
-        for(const item of selected)cues.push('selected method: '+item.method);
+      if(key==='disposal'&&row&&native){
+        const methods=[...row.querySelectorAll('button')].filter(b=>b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay))
+          .map(disposalOption).filter(Boolean);
+        const selected=methods.filter(m=>m.methodSelected);
+        // One visible real chip must own selection. Two selected chips are
+        // ambiguous even if they name the same method or one is disabled.
+        if(methods.some(m=>m.methodConflict)||selected.length>1)candidate.methodConflict=true;
+        if(!native.setup&&selected.length===1)cues.push('selected method: '+selected[0].method);
       }
       const labelText=normalize(n.getAttribute('aria-label')||n.textContent||n.getAttribute('title'));
       const cost=(native?/, (\d{1,2}) nerve$/:/ \((\d{1,2}) (?:nerve|n)\)$/).exec(labelText)?.[1];
