@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.67
+// @version      0.13.0-beta.68
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.67';
+  const BUILD_VERSION='0.13.0-beta.68';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -847,6 +847,18 @@
         const gate={residential:1,commercial:25,industrial:50}[zone];
         const targets=stageCount(cues,['active targets']);
         const empty=!targets.invalid&&(targets.known?targets.value===0:cues.includes('no active targets'));
+        if(districtCues.length>1)return make('unknown','Conflicting Scout district',
+          'Scout district readings disagree. Check the selected district in Torn.');
+        if(targets.known&&targets.value>0)return make('not-ready','Active properties remain',
+          'Torn still shows active properties. Review those before scouting again.');
+        if(zone&&!empty)return make('unknown','Verify the Scout board',
+          'Scout needs Torn to show no active properties. Check the current board.');
+        if(empty&&zone&&gate>1&&(!Number.isFinite(skill)||skill<gate)){
+          const district=zone[0].toUpperCase()+zone.slice(1);
+          return make('not-ready','Check Burglary skill',
+            Number.isFinite(skill)?district+' Scout requires Burglary skill '+gate+'.':
+              'Enter your current Burglary skill; '+district+' Scout requires '+gate+'.');
+        }
         if(empty&&zone&&(gate===1||(Number.isFinite(skill)&&skill>=gate))){
           if(forwardOnly&&!shortcutAllowed('burglary',c,c))
             return make('manual','Verify Scout in Torn','No active property is shown, but the enabled 3-nerve Scout control is not verified.');
@@ -2400,6 +2412,16 @@
       const disposalPhase=key==='disposal'&&(action==='dispose'||action.startsWith('select '));
       const searchItem=key==='searchforcash'&&action==='search'?searchAccessItems.get(searchVenue(label)):null;
       const skimmerPhase=key==='cardskimming'&&['install skimmer','recover skimmer'].includes(action);
+      if(key==='cardskimming'&&action==='recover skimmer'&&row){
+        // The Dec. 7 capture shows a separate device status button next to
+        // Recover. It may veto recovery, but cannot establish readiness.
+        const statusButton='button[class^="statusButton__"],button[class*=" statusButton__"]';
+        const holds=[...row.querySelectorAll(statusButton)].filter(b=>
+          b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay)&&!isCommit(b))
+          .flatMap(b=>[b.getAttribute('aria-label'),b.getAttribute('title')])
+          .map(normalize).filter(cue=>skimmerStageHold(action,normalizedStageTarget({label}),cue));
+        if(holds.length)cues=[...new Set([...cues,...holds])].sort();
+      }
       const venuePhase=venueAttempts[key]===action;
       const preserveOffer=key==='arson'&&currentSettings.goal==='preserve'&&action==='inquire';
       const forgeryPhase=key==='forgery'&&(action==='begin forgery'||isForgeryWork(action));
