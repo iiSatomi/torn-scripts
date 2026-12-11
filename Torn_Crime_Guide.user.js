@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.86
+// @version      0.13.0-beta.87
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.86';
+  const BUILD_VERSION='0.13.0-beta.87';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -567,13 +567,15 @@
       // foreground. A single "ready" row does not make the duplicate safe.
       const ambiguous = row => rows.filter(other=>normalizedStageTarget(other)===normalizedStageTarget(row)).length!==1;
       const matches=evaluated.filter(([row,result])=>result?.choice && !ambiguous(row));
-      const ready=forwardOnly&&key==='cardskimming'&&goal==='progress'?
+      const ready=forwardOnly&&key==='cardskimming'&&['progress','install'].includes(goal)?
         matches.filter(([row])=>shortcutAllowed(key,row,row)):matches;
       if(ready.length===1)return ready[0][1];
       if(ready.length>1)return phaseMessage('manual','Choose in Torn','More than one action meets this goal. Choose the exact row yourself.');
       if(evaluated.some(([row,result])=>result?.choice&&ambiguous(row)))return phaseMessage('manual','Choose in Torn','Multiple rows use the same label, so their targets cannot be distinguished.');
       if(matches.length&&!ready.length)
-        return phaseMessage('manual','Verify Recover in Torn','Recoverable device evidence is visible, but the enabled 4-nerve Recover control is not verified.');
+        return goal==='install'&&key==='cardskimming'?
+          phaseMessage('manual','Verify Install in Torn','An enabled 6-Nerve Install control for this location is not verified.'):
+          phaseMessage('manual','Verify Recover in Torn','Recoverable device evidence is visible, but the enabled 4-nerve Recover control is not verified.');
       return evaluated.find(([,result])=>result?.state==='unknown')?.[1]||
         evaluated.find(([,result])=>result?.state==='not-ready')?.[1]||null;
     }
@@ -647,36 +649,67 @@
       return unknown('Copy DVDs','Check for the selected genre, a computer and a positive loaded blank count in Torn.');
     }
     if(goal==='install'){
-      const place=normalize(preferredSkimmer)||(Number.isFinite(skill)&&skill>=25?'gas station':'post office');
-      const rows=byAction('install skimmer').filter(row=>normalizedStageTarget(row)===place);
-      const gate=skimmerUnlock.get(place);
-      if(!rows.length&&preferredSkimmer&&Number.isFinite(skill)&&skill<gate)
-        return no('Install at '+preferredSkimmer,'This location requires Card Skimming skill '+gate+'.');
-      if(rows.length>1&&!skimmerInstallShortcuts.has(place))
-        return phaseMessage('manual','Choose in Torn','Multiple rows use the same location label. Check the exact location in Torn.');
-      const review=(row,cues)=>{
-        const title='Install at '+row.label+' · 6 Nerve';
-        if([...cues].some(cue=>skimmerStageHold('install skimmer',place,cue)))
-          return no(title,'The location or a skimmer slot is unavailable.');
-        if(gate===undefined||row.nerve!==6)return unknown(title,'An exact location and its 6-Nerve install control are required.');
-        if(Number.isFinite(skill)&&skill<gate)return no(title,'This location requires Card Skimming skill '+gate+'.');
-        const open=hasAnyStageCue(cues,['slot open','location open','installation available','install available','location unlocked']);
-        if(!open||(!Number.isFinite(skill)&&gate>1&&!cues.has('location unlocked')))
-          return unknown(title,'Check that this location is unlocked and open in Torn.');
-        const slots=stageCount(cues,['free slots','free skimmer slots']);
-        if(slots.invalid)return unknown(title,'The free-slot count could not be verified.');
-        if(slots.known&&slots.value===0)return no(title,'Torn shows no free skimmer slots.');
-        const skimmer=knownSupply(cues,['card skimmer available','card skimmer owned'],
-          ['no card skimmer','card skimmer missing'],['card skimmers available','card skimmer quantity','card skimmer']);
-        const camera=knownSupply(cues,['spy camera available','spy camera owned'],
-          ['no spy camera','spy camera missing'],['spy cameras available','spy camera quantity','spy camera']);
-        if(skimmer==='no'||camera==='no')return no(title,'You need both a Card Skimmer and a Spy Camera.');
-        if(skimmer!=='yes'||camera!=='yes')return unknown(title,'Torn must show both a Card Skimmer and a Spy Camera available.');
-        if(!skimmerInstallShortcuts.has(place))return phaseMessage('manual',title,'This location is manual-only. Review its exact Install control in Torn.');
-        return phaseMessage('ready',title,'Torn shows an open slot, a Card Skimmer and a Spy Camera.',row);
+      const selected=normalize(preferredSkimmer);
+      const at=place=>{
+        const rows=byAction('install skimmer').filter(row=>normalizedStageTarget(row)===place);
+        const gate=skimmerUnlock.get(place);
+        if(!rows.length&&preferredSkimmer&&Number.isFinite(skill)&&skill<gate)
+          return no('Install at '+preferredSkimmer,'This location requires Card Skimming skill '+gate+'.');
+        if(rows.length>1&&!skimmerInstallShortcuts.has(place))
+          return phaseMessage('manual','Choose in Torn','Multiple rows use the same location label. Check the exact location in Torn.');
+        const review=(row,cues)=>{
+          const title='Install at '+row.label+' · 6 Nerve';
+          if([...cues].some(cue=>skimmerStageHold('install skimmer',place,cue)))
+            return no(title,'The location or a skimmer slot is unavailable.');
+          if(gate===undefined||row.nerve!==6)return unknown(title,'An exact location and its 6-Nerve install control are required.');
+          if(Number.isFinite(skill)&&skill<gate)return no(title,'This location requires Card Skimming skill '+gate+'.');
+          const open=hasAnyStageCue(cues,['slot open','location open','installation available','install available','location unlocked']);
+          if(!open||(!Number.isFinite(skill)&&gate>1&&!cues.has('location unlocked')))
+            return unknown(title,'Check that this location is unlocked and open in Torn.');
+          const slots=stageCount(cues,['free slots','free skimmer slots']);
+          if(slots.invalid)return unknown(title,'The free-slot count could not be verified.');
+          if(slots.known&&slots.value===0)return no(title,'Torn shows no free skimmer slots.');
+          const skimmer=knownSupply(cues,['card skimmer available','card skimmer owned'],
+            ['no card skimmer','card skimmer missing'],['card skimmers available','card skimmer quantity','card skimmer']);
+          const camera=knownSupply(cues,['spy camera available','spy camera owned'],
+            ['no spy camera','spy camera missing'],['spy cameras available','spy camera quantity','spy camera']);
+          if(skimmer==='no'||camera==='no')return no(title,'You need both a Card Skimmer and a Spy Camera.');
+          if(skimmer!=='yes'||camera!=='yes')return unknown(title,'Torn must show both a Card Skimmer and a Spy Camera available.');
+          if(!skimmerInstallShortcuts.has(place))return phaseMessage('manual',title,'This location is manual-only. Review its exact Install control in Torn.');
+          return phaseMessage('ready',title,'Torn shows an open slot, a Card Skimmer and a Spy Camera.',row);
+        };
+        return rows.length===1&&!skimmerInstallShortcuts.has(place)?review(rows[0],bootSkimCues(rows[0])):lookup(rows,review);
       };
-      return (rows.length===1&&!skimmerInstallShortcuts.has(place)?review(rows[0],bootSkimCues(rows[0])):lookup(rows,review))||
-        unknown(preferredSkimmer?'Check '+preferredSkimmer:'Install a skimmer','Check the preferred location, open slot and both required items in Torn.');
+      const missing=()=>unknown(preferredSkimmer?'Check '+preferredSkimmer:'Install a skimmer',
+        'Check the preferred location, open slot and both required items in Torn.');
+      if(selected)return at(selected)||missing();
+      // A different location does not fix explicitly unavailable inventory or
+      // exhausted overall capacity. Missing row evidence alone is not a veto.
+      const installRows=byAction('install skimmer');
+      const moreThanOneLocation=new Set(installRows.map(normalizedStageTarget)).size>1;
+      const inventoryBlocked=moreThanOneLocation&&installRows.some(row=>{
+        const cues=bootSkimCues(row);
+        if(hasSkimmerHold(cues,['no card skimmer','card skimmer missing','no spy camera','spy camera missing',
+          'capacity full','maximum skimmers reached']))return true;
+        return [['card skimmers available','card skimmer quantity','card skimmer'],
+          ['spy cameras available','spy camera quantity','spy camera'],['free skimmer slots']].some(labels=>{
+          const supply=stageCount([...cues].filter(c=>!['card skimmer available','card skimmer owned',
+            'spy camera available','spy camera owned'].includes(c)),labels);
+          return supply.invalid||(supply.known&&supply.value===0);
+        });
+      });
+      if(inventoryBlocked)return no('Install a skimmer','Torn shows unavailable or conflicting supplies or overall capacity.');
+      // Automatic is ranked only among previously supported locations. The
+      // guide's Gas/Post/Bus preferences concern long holds, not install odds.
+      const order=Number.isFinite(skill)&&skill>=25?
+        ['gas station','post office','bus station']:['post office','bus station'];
+      let firstBlocker=null;
+      for(const place of order){
+        const result=at(place);
+        if(result?.choice)return result;
+        if(!firstBlocker&&result)firstBlocker=result;
+      }
+      return firstBlocker||missing();
     }
     // Recovery is independent of the stored balance used by the all-balance sale.
     const recover=lookup(byAction('recover skimmer'),(row,cues)=>{
