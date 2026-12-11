@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.65
+// @version      0.13.0-beta.66
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.65';
+  const BUILD_VERSION='0.13.0-beta.66';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1657,7 +1657,7 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={tekkersReadout,allVenueActionsHeld,compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
+    module.exports={cinephileReadout,characterGuessReadout,tekkersReadout,allVenueActionsHeld,compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
   }
   const transparent=style=>style.opacity==='0'&&style.display!=='contents';
   // One synchronous read pass can reuse style handles shared by many rows.
@@ -2132,6 +2132,89 @@
     const state=maxed+'/4 games maxed.'+(missing?' '+missing+' unverified.':'');
     return {short:maxed===4?state+' Check the honor in Torn.':(known.length===1?statuses+'. ':'')+state,
       full:statuses+'. '+state};
+  }
+  const visibleCounterInt=raw=>{
+    const s=raw.trim();
+    if(!/^(?:0|[1-9]\d{0,11}|[1-9]\d{0,2}(?:,\d{3}){1,3})$/.test(s))return null;
+    return Number(s.replaceAll(',',''));
+  };
+  // Torn Wiki /Bootlegging: each genre has a separate 10,000-sold goal.
+  // Only a DVD sales table inside the visible Bootlegging statistics counts.
+  function cinephileReadout(host){
+    const fallback={short:'10,000 sold per genre. Check DVD sales in the Bootlegging banner.',full:''};
+    const scope='section[aria-label],[role="region"][aria-label]';
+    const panels=[...(host?.querySelectorAll?.(scope)||[])].filter(n=>visible(n)&&!n.closest(actionOverlay)&&
+      ['bootlegging statistics','bootlegging stats'].includes(normalize(n.getAttribute('aria-label'))));
+    if(panels.length!==1)return fallback;
+    const [panel]=panels;
+    const tables=[...panel.querySelectorAll('table[aria-label]')].filter(n=>visible(n)&&!n.closest(actionOverlay)&&
+      n.closest(scope)===panel&&normalize(n.getAttribute('aria-label'))==='dvd sales');
+    if(tables.length!==1)return fallback;
+    const [table]=tables,owned=n=>n.closest('table')===table&&n.closest(scope)===panel&&visible(n)&&!n.closest(actionOverlay);
+    const genres=new Map([['action','Action'],['comedy','Comedy'],['drama','Drama'],['fantasy','Fantasy'],['horror','Horror'],
+      ['romance','Romance'],['sci-fi','Sci-Fi'],['thriller','Thriller']]);
+    const counters=new Map();
+    for(const row of table.querySelectorAll('tr')){
+      if(!owned(row))continue;
+      const headings=[...row.querySelectorAll(':scope > th')].filter(owned);
+      if(headings.length!==1)continue;
+      const genre=normalizedStageTarget({label:foregroundText(headings[0])});
+      if(!genres.has(genre))continue;
+      const values=[...row.querySelectorAll(':scope > td')].filter(owned);
+      const value=values.length===1?visibleCounterInt(foregroundText(values[0])):null;
+      if(!counters.has(genre))counters.set(genre,[]);
+      counters.get(genre).push(value);
+    }
+    const known=[...genres].flatMap(([genre,name])=>{
+      const values=counters.get(genre)||[];
+      return values.length===1&&values[0]!==null?[{name,sold:values[0]}]:[];
+    });
+    if(!known.length)return fallback;
+    const complete=known.filter(c=>c.sold>=10000).length,missing=genres.size-known.length;
+    const state=complete+'/8 genres reach 10,000.'+(missing?' '+missing+' unverified.':'');
+    const format=c=>c.name+' '+c.sold.toLocaleString('en-US')+'/10,000';
+    return {short:complete===8?state+' Check the honor in Torn.':(known.length===1?format(known[0])+'. ':'')+state,
+      full:known.map(format).join('; ')+'. '+state};
+  }
+  // Torn patch #321 awards Character Assassination on the successful guess.
+  // The historical in-game 'Characters guessed: successful / total' format
+  // uses the first number; unrelated completed jobs are not progress.
+  function characterGuessReadout(host) {
+    const fallback='Goal: 250 correct manual guesses. Open the Cracking banner to check successful guesses.';
+    const label='section[aria-label],[role="region"][aria-label]';
+    const panels=[...(host?.querySelectorAll?.(label)||[])].filter(n=>visible(n)&&!n.closest(actionOverlay)&&
+      ['cracking statistics','cracking stats'].includes(normalize(n.getAttribute('aria-label'))));
+    if(panels.length!==1)return fallback;
+    const [panel]=panels,owned=n=>n.closest(label)===panel&&visible(n)&&!n.closest(actionOverlay);
+    const ratio=raw=>{
+      const pieces=raw.split('/');
+      if(pieces.length!==2)return null;
+      const [success,total]=pieces.map(visibleCounterInt);
+      return success!==null&&total!==null&&success<=total?success:null;
+    };
+    const count=(heading,value)=>['successful character guesses','correct character guesses'].includes(heading)?visibleCounterInt(value):
+      heading==='characters guessed'?ratio(value):undefined;
+    const values=[];
+    for(const row of panel.querySelectorAll('tr')){
+      if(!owned(row))continue;
+      const header=row.querySelector(':scope > th');
+      if(!header||!owned(header))continue;
+      const heading=normalize(foregroundText(header));
+      const cells=[...row.querySelectorAll(':scope > td')].filter(owned);
+      const proof=count(heading,cells.length===1?foregroundText(cells[0]):'');
+      if(proof!==undefined)values.push(proof);
+    }
+    for(const node of panel.querySelectorAll('[aria-label]')){
+      if(!owned(node))continue;
+      const raw=normalize(node.getAttribute('aria-label')),colon=raw.indexOf(':');
+      if(colon<0)continue;
+      const proof=count(raw.slice(0,colon).trim(),raw.slice(colon+1));
+      if(proof!==undefined)values.push(proof);
+    }
+    if(!values.length||values.includes(null)||new Set(values).size!==1)return fallback;
+    const [success]=values,format=n=>n.toLocaleString('en-US');
+    return success>=250?format(success)+' correct guesses shown. Check the honor in Torn.':
+      format(success)+'/250 correct guesses shown. '+format(250-success)+' more needed.';
   }
   function selectedScamHint(host){
     const scope='.scamming-root';
@@ -2614,6 +2697,9 @@
     compactMerit.hidden=!merit;
     const creditStatus=lineOfCreditMerit?lineOfCreditStatus(meritList):'';
     const tekkers=key==='hustling'&&currentSettings.merit==='tekkers'&&!covered&&!invalidSkill?tekkersReadout(host):null;
+    const guessProgress=key==='cracking'&&currentSettings.merit==='character-assassination'&&!covered&&!invalidSkill?
+      characterGuessReadout(host):'';
+    const cinephile=key==='bootlegging'&&currentSettings.merit==='cinephile'&&!covered&&!invalidSkill?cinephileReadout(host):null;
     const meritContext=!merit?'Use Pick honor to choose a target. It won\u2019t change Do.':
       meritForward?merit.title+' · '+(authorized?'Only this honor\u2019s target.':'Turn on \u201cEnable one-click for this session\u201d to use Merit.'):
       covered?'Close Torn\u2019s dialog first.':invalidSkill?skillCorrection:shoreMerit?(shoreThingEvidence(meritList).reason||merit.reason):
@@ -2632,6 +2718,8 @@
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
       notoriousMerit&&!invalidSkill?notoriousStatus(meritList,true):
       tekkers?tekkers.short:
+      guessProgress?guessProgress:
+      cinephile?cinephile.short:
       merit?.glance&&!merit.goal&&!covered&&!invalidSkill?merit.glance:
       covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
@@ -2643,7 +2731,7 @@
     const slimCaution=slimMerit?(forward&&picked.button!==meritPick?.button?
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
       !meritForward?'Wait for a clearly identified Skinny target.':''):'';
-    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,tekkers?.full,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
+    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,tekkers?.full,guessProgress,cinephile?.full,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
     const doTarget=forward?picked:stage.choice;
     const mark=doTarget?.button||null;
     shownDoTarget=mark?arm('do',doTarget):null;
