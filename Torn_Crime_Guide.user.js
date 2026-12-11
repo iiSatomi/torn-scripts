@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.59
+// @version      0.13.0-beta.60
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.59';
+  const BUILD_VERSION='0.13.0-beta.60';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -479,14 +479,23 @@
   const affectedSkimmerSites = new Set(['bus station','subway station','post office','airport terminal']);
   const bootSkimCues = row => new Set(Array.isArray(row.cues)?row.cues.map(normalize):[]);
   const hasAnyStageCue = (cues, labels) => labels.some(label=>cues.has(label));
+  const bootSkimStageHolds = ['locked','unavailable','cooldown','on cooldown','closed',
+    'slot closed','location closed','action unavailable','not enough nerve','busy','temporarily unavailable'];
+  const bootCopyComputerHolds = ['computer missing','no computer','no computer available'];
+  const bootCopyBlankHolds = ['no loaded blank dvds','loaded blank dvds empty','blank dvd slot empty'];
+  const skimmerInstallHolds = ['no free slots','capacity full','maximum skimmers reached'];
   const skimmerRecoveryHolds = ['disabled','skimmer disabled','found','skimmer found','damaged','skimmer damaged',
     'unrecoverable','not recoverable','cannot recover','not ready to recover','recovery unavailable'];
   // Interpret a short status label only when it blocks. This never supplies
   // device readiness, items, a location unlock, or a card-details count.
-  const hasSkimmerHold = (cues, labels) => [...cues].some(cue =>
-    labels.includes(cue.replace(/^status:\s*/, '').replace(/[.!]$/, '').trim()));
+  const statusCueLabel = cue => cue.replace(/^status:\s*/, '').replace(/[.!]$/, '').trim();
+  const hasSkimmerHold = (cues, labels) => [...cues].some(cue => labels.includes(statusCueLabel(cue)));
   const skimmerSiteBlocked = (place,cues) =>
     affectedSkimmerSites.has(place)&&hasSkimmerHold(cues,['dirty bomb active']);
+  const skimmerStageHold = (action,place,cue) =>
+    hasSkimmerHold([cue],bootSkimStageHolds)||
+    hasSkimmerHold([cue],action==='install skimmer'?skimmerInstallHolds:skimmerRecoveryHolds)||
+    skimmerSiteBlocked(place,[cue]);
   // Report conflict/invalid separately from missing or from explicitly zero.
   // Anchored keys never count inventory-only stock, pending production, or other rows.
   function stageCount(cues, labels){
@@ -510,7 +519,7 @@
   function loadedStockCues(cues,labels){
     if(!labels.length)return cues;
     const stockLabels=['loaded blank dvds','loaded blanks','blank dvds loaded','blank dvds in crime stock'];
-    const emptyLabels=['no loaded blank dvds','loaded blank dvds empty','blank dvd slot empty'];
+    const emptyLabels=bootCopyBlankHolds;
     const isStock=cue=>emptyLabels.includes(cue)||stockLabels.some(label=>
       cue===label||cue.startsWith(label+':')||cue.startsWith(label+' '));
     const filtered=cues.filter(cue=>!isStock(cue));
@@ -569,8 +578,7 @@
     }
     const unknown=(title,reason)=>phaseMessage('unknown',title,reason);
     const no=(title,reason)=>phaseMessage('not-ready',title,reason);
-    const blocked=cues=>hasAnyStageCue(cues,['locked','unavailable','cooldown','on cooldown','closed',
-      'slot closed','location closed','action unavailable','not enough nerve','busy','temporarily unavailable']);
+    const blocked=cues=>hasAnyStageCue(cues,bootSkimStageHolds);
     if(key==='bootlegging'){
       const hits=byAction('sell counterfeit dvds');
       const stockLabels=['finished stock','finished dvds','dvds in stock'];
@@ -615,9 +623,11 @@
           hasAnyStageCue(cues,['no genre selected','genre not selected']);
         if(!dvdGenres.has(genre)||!selected||contradictory||row.nerve!==2)
           return unknown(title,'Verify the selected DVD genre and its 2-Nerve Copy control in Torn.');
+        if(row.bootSupplyHold==='computer')return no(title,'A computer is required. The speed enhancer is optional.');
+        if(row.bootSupplyHold==='blanks')return no(title,'No blank DVDs are loaded. Add them in Torn first; inventory stock is separate.');
         const computer=knownSupply(cues,['computer available','computer ready','computer owned'],
-          ['computer missing','no computer','no computer available'],['computers owned']);
-        const blanks=knownSupply(cues,[],['no loaded blank dvds','loaded blank dvds empty','blank dvd slot empty'],
+          bootCopyComputerHolds,['computers owned']);
+        const blanks=knownSupply(cues,[],bootCopyBlankHolds,
           ['loaded blank dvds','loaded blanks','blank dvds loaded','blank dvds in crime stock']);
         if(computer==='no')return no(title,'A computer is required. The speed enhancer is optional.');
         if(blanks==='no')return no(title,'No blank DVDs are loaded. Add them in Torn first; inventory stock is separate.');
@@ -645,8 +655,7 @@
         return phaseMessage('manual','Choose in Torn','Multiple rows use the same location label. Check the exact location in Torn.');
       const review=(row,cues)=>{
         const title='Install at '+row.label+' · 6 Nerve';
-        if(blocked(cues)||hasAnyStageCue(cues,['no free slots','capacity full','maximum skimmers reached'])||
-            skimmerSiteBlocked(place,cues))
+        if([...cues].some(cue=>skimmerStageHold('install skimmer',place,cue)))
           return no(title,'The location or a skimmer slot is unavailable.');
         if(gate===undefined||row.nerve!==6)return unknown(title,'An exact location and its 6-Nerve install control are required.');
         if(Number.isFinite(skill)&&skill<gate)return no(title,'This location requires Card Skimming skill '+gate+'.');
@@ -672,7 +681,7 @@
     const recover=lookup(byAction('recover skimmer'),(row,cues)=>{
       const place=normalizedStageTarget(row);
       const title='Recover '+row.label+' skimmer · 4 Nerve';
-      if(blocked(cues)||hasSkimmerHold(cues,skimmerRecoveryHolds)||skimmerSiteBlocked(place,cues))
+      if([...cues].some(cue=>skimmerStageHold('recover skimmer',place,cue)))
         return no(title,'The device or location is unavailable. A displayed count does not make it recoverable.');
       const available=hasAnyStageCue(cues,['ready to recover','recoverable','active skimmer','skimmer active','device active']);
       const details=stageCount([...cues].filter(cue=>!/^card details (?:balance|stored)(?:\b|:)/.test(cue)),
@@ -2162,12 +2171,14 @@
       const crackingPhase=key==='cracking'&&['crack','brute force'].includes(action);
       const disposalPhase=key==='disposal'&&(action==='dispose'||action.startsWith('select '));
       const searchItem=key==='searchforcash'&&action==='search'?searchAccessItems.get(searchVenue(label)):null;
-      if(searchItem||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
+      const skimmerPhase=key==='cardskimming'&&['install skimmer','recover skimmer'].includes(action);
+      if(searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>searchItem?searchAccessCue(cue,searchItem):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
+          .filter(cue=>searchItem?searchAccessCue(cue,searchItem):
+            skimmerPhase?skimmerStageHold(action,normalizedStageTarget({label}),cue):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
             crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
             burglaryPhase?(burglaryHold(cue)||action==='burglarize'&&burglaryNeedsCase(cue)):
             genericActionHold(cue)||rewardActionHold(key,cue));
@@ -2198,6 +2209,17 @@
         const stockControls=cells.length===1?[...cells[0].querySelectorAll('button')].filter(b=>
           b.closest(scope)===row&&visible(b)&&!b.closest(actionOverlay)):[];
         if(cells.length)cues=loadedStockCues(cues,[stockControls.length===1?stockControls[0].getAttribute('aria-label'):null]);
+      }
+      let bootSupplyHold;
+      if(key==='bootlegging'&&['copy dvds','sell counterfeit dvds'].includes(action)){
+        // Only hold an already-recognized control. Never pull positive supplies
+        // or counts from semantic messages, or treat the wrapper as a button.
+        const statuses=evidence('[role="status"],[role="alert"]')
+          .map(el=>statusCueLabel(normalize(foregroundText(el,row,scope))));
+        const stageHolds=statuses.filter(cue=>bootSkimStageHolds.includes(cue));
+        if(stageHolds.length)cues=[...new Set([...cues,...stageHolds])].sort();
+        if(action==='copy dvds')bootSupplyHold=statuses.some(cue=>bootCopyComputerHolds.includes(cue))?'computer':
+          statuses.some(cue=>bootCopyBlankHolds.includes(cue))?'blanks':undefined;
       }
       if(key==='graffiti'){
         // A visible count on this exact district row is useful for reputation.
@@ -2270,7 +2292,7 @@
       const cost=(native?/, (\d{1,2}) nerve$/:/ \((\d{1,2}) (?:nerve|n)\)$/).exec(labelText)?.[1];
       if(key==='disposal'&&!row)continue;
       all.push({...candidate,...(key==='disposal'&&native?{method:native.method,methodSelected:native.methodSelected}:{}),
-        ...(workUnavailable?{workUnavailable:true}:{}),
+        ...(workUnavailable?{workUnavailable:true}:{}),...(bootSupplyHold?{bootSupplyHold}:{}),
         nerve:native?.setup?0:cost===undefined?null:Number(cost),nativeCommit:Boolean(native)&&!workUnavailable&&!unavailableControl&&!busy});
     }
     const signature=c=>c.action+'|'+(key==='searchforcash'?normalize(c.label).replace(/^search the /,''):normalize(c.label));
