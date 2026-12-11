@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.62
+// @version      0.13.0-beta.63
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.62';
+  const BUILD_VERSION='0.13.0-beta.63';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2054,20 +2054,37 @@
       visible(button)&&button.closest(scope)&&!button.closest(actionOverlay));
     if(selected.length!==1)return '';
     const button=selected[0],row=button.closest('.crime-option');
-    if(!row?.closest(scope)||!host.contains(row)||!enabled(button)||isCommit(button)||
+    if(!row?.closest(scope)||!host.contains(row)||isCommit(button)||
        button.closest('[aria-busy="true"]'))return '';
     // Scope to a visible game-card target; do not read or store its address.
     const ids=[...row.querySelectorAll('span[class^="email__"],span[class*=" email__"]')].filter(n=>
       n.closest('.crime-option')===row&&visible(n)&&!n.closest(actionOverlay));
     if(ids.length!==1)return '';
+    // Torn Wiki describes Concern and Hesitation as phases that interrupt
+    // replies. Only exact, visible same-target status messages override a
+    // displayed reply range; names of cells in the range do not.
+    const statuses=[...row.querySelectorAll('[role="status"],[role="alert"]')]
+      .filter(n=>n.closest(rowSelector)===row&&visible(n)&&!n.closest(actionOverlay))
+      .map(n=>statusCueLabel(normalize(foregroundText(n,row,rowSelector))));
+    const concern=statuses.some(s=>['concern raised','concern active'].includes(s));
+    const hesitation=statuses.some(s=>['hesitation active','target hesitating'].includes(s));
+    if(concern&&hesitation)return 'Torn statuses disagree. Verify the current target before replying.';
+    if(concern)return 'Concern is active. Review Resolve manually in Torn; the reply preview no longer applies.';
+    if(hesitation)return 'Hesitation is active. Wait for Torn to clear it before reviewing a reply.';
+    if(!enabled(button))return '';
     const info=scamAnnouncement(button.getAttribute('aria-label'));
     if(!info)return '';
     const notes=[];
     if(info.failures)notes.push('failure');
     if(info.hazards)notes.push('hazard');
     if(info.temptations)notes.push('Temptation');
+    // These are possible initial landing cells, not odds or a promised payout.
+    // A failure can lose the mark; Temptation can shift the current marker again.
+    const consequence=info.failures?'A failure landing loses this target.':
+      info.temptations?'Landing on Temptation can move the marker again.':
+      !info.rewards&&!info.hazards?'No payout cells in this range.':'Review the reply in Torn.';
     return 'Torn shows cells '+info.start+' to '+info.end+'. '+
-      (notes.length?'Includes: '+notes.join(', ')+'. ':'')+'Review the reply in Torn.';
+      (notes.length?'Includes: '+notes.join(', ')+'. ':'')+consequence;
   }
   function visibleActions(root,key,slot='do'){
     const previous=readStyles;
