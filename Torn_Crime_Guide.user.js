@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.73
+// @version      0.13.0-beta.74
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.73';
+  const BUILD_VERSION='0.13.0-beta.74';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2210,6 +2210,20 @@
     return {short:maxed===4?state+' Check the honor in Torn.':(known.length===1?statuses+'. ':'')+state,
       full:statuses+'. '+state};
   }
+  // The Torn Wiki distinguishes 10-nerve setup from the 1-nerve
+  // collection control after setup. This is guidance, never a shortcut.
+  function onlineStoreGlance(host){
+    const phases=[...host.querySelectorAll('button[aria-label]')]
+      .filter(n=>isCommit(n)&&visible(n)&&!n.closest(actionOverlay))
+      .map(n=>normalize(n.getAttribute('aria-label')))
+      .filter(label=>/^(?:set up online store|collect funds)(?:[, ]|$)/.test(label));
+    if(phases.length!==1)return '';
+    if(phases[0]==='set up online store, 10 nerve')
+      return 'Store setup is still shown. Check skill 50, CMT2230 and a computer in Torn.';
+    if(phases[0]==='collect funds, 1 nerve')
+      return 'Collect funds is shown. Track online customers, not cash collected, toward 10,000.';
+    return '';
+  }
   const visibleCounterInt=raw=>{
     const s=raw.trim();
     if(!/^(?:0|[1-9]\d{0,11}|[1-9]\d{0,2}(?:,\d{3}){1,3})$/.test(s))return null;
@@ -2821,6 +2835,8 @@
     const tekkers=key==='hustling'&&currentSettings.merit==='tekkers'&&!covered&&!invalidSkill?tekkersReadout(host):null;
     const guessProgress=key==='cracking'&&currentSettings.merit==='character-assassination'&&!covered&&!invalidSkill?
       characterGuessReadout(host):'';
+    const onlineStore=key==='bootlegging'&&currentSettings.merit==='online-entrepreneur'&&!covered&&!invalidSkill?
+      onlineStoreGlance(host):'';
     const cinephile=key==='bootlegging'&&currentSettings.merit==='cinephile'&&!covered&&!invalidSkill?cinephileReadout(host):null;
     const meritContext=!merit?'Use Pick honor to choose a target. It won\u2019t change Do.':
       meritForward?merit.title+' · '+(authorized?'Only this honor\u2019s target.':'Turn on \u201cEnable one-click for this session\u201d to use Merit.'):
@@ -2843,6 +2859,7 @@
       homing?homing:
       guessProgress?guessProgress:
       cinephile?cinephile.short:
+      onlineStore?onlineStore:
       merit?.glance&&!merit.goal&&!covered&&!invalidSkill?merit.glance:
       covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
@@ -2854,7 +2871,7 @@
     const slimCaution=slimMerit?(forward&&picked.button!==meritPick?.button?
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
       !meritForward?'Wait for a clearly identified Skinny target.':''):'';
-    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,homing,tekkers?.full,guessProgress,cinephile?.full,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
+    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,homing,tekkers?.full,guessProgress,cinephile?.full,onlineStore,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
     const doTarget=forward?picked:stage.choice;
     const mark=doTarget?.button||null;
     shownDoTarget=mark?arm('do',doTarget):null;
@@ -2953,7 +2970,8 @@
     new MutationObserver(records=>{
       if(records.some(r=>!panel?.contains(r.target)))schedule();
     }).observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
-      attributeFilter:['disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','aria-pressed','aria-selected']});
+      // The existing root selectors also depend on id (e.g. #crimes-root).
+      attributeFilter:['id','disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','aria-pressed','aria-selected']});
   }
   if(document.body)observeCrimePage();
   else document.addEventListener('DOMContentLoaded',observeCrimePage,{once:true});
