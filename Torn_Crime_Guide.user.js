@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.64
+// @version      0.13.0-beta.65
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.64';
+  const BUILD_VERSION='0.13.0-beta.65';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -983,6 +983,8 @@
     .replace(/^driver's licence$/,"driver's license").replace(/^bank cheque$/,'bank check');
   const isForgeryWork=action=>action==='continue forgery'||action==='work on forgery';
   const forgeryActiveProof=cues=>cues.some(cue=>['in progress','active project','project in progress'].includes(cue));
+  const forgeryStepHold=s=>/^(?:status: )?(?:cooldown|cooldown:.*|on cooldown|wait(?:ing)? for .+|action pending|step pending|blocked|busy|unavailable|not enough nerve|locked|finished|complete|completed|project complete|project completed|abandoned|project abandoned|missing (?:required )?.+|(?:.+ )?(?:tool|printer|supplies|materials) (?:missing|in use|busy|unavailable|assigned to another project)|(?:supplies|materials) not ready)[.!]?$/.test(s);
+  const forgeryStartHold=x=>/^(?:status: )?(?:step pending|wait(?:ing)? for .+|blocked|(?:.+ )?(?:tool|printer|supplies|materials) (?:missing|not ready|in use|busy|unavailable|assigned to another project))[.!]?$/.test(x);
   function forgeryStage(rows,settings={},skill=null){
     const {goal,mode,merit}=settingsFor('forgery',settings);
     const passportOnly=merit==='papers-please';
@@ -1005,7 +1007,7 @@
         return make('not-ready',title,'No enabled, verified Passport work control is available. Merit will not start a separate Passport.');
       if(row.workUnavailable)return make('not-ready',title,
         'An active project is visible, but its work button is not available. Do will not start a new project instead.');
-      if(cues.some(s=>/^(?:status: )?(?:cooldown|cooldown:.*|on cooldown|wait(?:ing)? for .+|action pending|step pending|blocked|busy|unavailable|not enough nerve|locked|finished|complete|completed|project complete|project completed|abandoned|project abandoned|missing (?:required )?.+|(?:.+ )?(?:tool|printer|supplies|materials) (?:missing|in use|busy|unavailable|assigned to another project)|(?:supplies|materials) not ready)[.!]?$/.test(s)))
+      if(blockedShortcut(row)||cues.some(forgeryStepHold))
         return make('not-ready',title,'Torn still shows a hold, missing supplies, an unavailable tool, or a closed project.');
       if(has('risky step','dangerous step','warning: risky step','uncertain step'))
         return make('manual',title,'Review this step\u2019s risk directly in Torn. The guide will not highlight it.');
@@ -1046,7 +1048,7 @@
       const c=starts[0], cues=(c.cues||[]).map(normalize);
       // A ready badge can linger while Torn reports a tool or materials hold.
       // Apply the same veto to normal progression and the Passport honor.
-      if(blockedShortcut(c)||cues.some(x=>/^(?:status: )?(?:step pending|wait(?:ing)? for .+|blocked|(?:.+ )?(?:tool|printer|supplies|materials) (?:missing|not ready|in use|busy|unavailable|assigned to another project))[.!]?$/.test(x))){
+      if(blockedShortcut(c)||cues.some(forgeryStartHold)){
         startOnHold=true;continue;
       }
       if(cues.includes('no active project')&&
@@ -1655,7 +1657,7 @@
     return key && Object.prototype.hasOwnProperty.call(profiles,key) ? key : '';
   }
   if (typeof module !== 'undefined' && module.exports && typeof document === 'undefined') {
-    module.exports={allVenueActionsHeld,compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
+    module.exports={tekkersReadout,allVenueActionsHeld,compactDoStatus,scamAnnouncement,pocketTitleWithTimer,pocketPhysicalBuild,loadedStockCues,crimeHonors,slimPickingsEvidence,shoreThingEvidence,spoiledRottenEvidence,pigRustlerEvidence,notoriousStatus,zeroLiabilityEvidence,lineOfCreditStatus,crownJewelBlocker,urbanLegendStatus,meritPlan,meritConfig,previewGraffitiCrew,assessScammingReply,previewArsonPreserve,beginGesture,releaseGesture,gestureExpected,stageDecision,profiles,skillNotes,parseSkill,checkSkillInput,recommend,route,verbs,canDispatch,strategies,settingsFor,guide,bootSkimGuidance,venueResult,laterHelp,shortcutAllowed,shortcutSupported,recommendedChoice,shortcutChoice,configKey,percentCondition,beachTideReading,liveSearchControl,observedCrimeControl,shopSignals,paintSignals,districtKey,shopNotoriety}; return;
   }
   const transparent=style=>style.opacity==='0'&&style.display!=='contents';
   // One synchronous read pass can reuse style handles shared by many rows.
@@ -2094,6 +2096,43 @@
       'exact-enabled':'A Torn attempt button was recognized, but its target could not be verified.'
     })[nativeAttemptState(root,key)];
   }
+  // Torn Wiki /Hustling: Technique is individual to each game. Use only
+  // explicit same-row readings; an absent value is not zero or an award.
+  function tekkersReadout(host) {
+    const caps=[['Cornhole',7],['Snail Racing',9],['Find the Lady',11],['Shell Game',12]];
+    const rows=[...(host?.querySelectorAll?.('.crime-option')||[])].filter(row=>visible(row)&&!row.closest(actionOverlay));
+    const owned=(node,row)=>node.closest(rowSelector)===row&&visible(node)&&!node.closest(actionOverlay);
+    const byGame=new Map();
+    for(const row of rows){
+      const titles=[...row.querySelectorAll('h3')].filter(n=>owned(n,row));
+      if(titles.length!==1)continue;
+      const name=normalize(foregroundText(titles[0],row));
+      if(!caps.some(([game])=>normalize(game)===name))continue;
+      if(!byGame.has(name))byGame.set(name,[]);
+      byGame.get(name).push(row);
+    }
+    const known=[];
+    for(const [name,cap] of caps){
+      const matches=byGame.get(normalize(name))||[];
+      if(matches.length!==1)continue;
+      const [row]=matches;
+      const cues=[...row.querySelectorAll('span,[aria-label],[title]')].filter(n=>owned(n,row))
+        .flatMap(n=>[n.getAttribute('aria-label'),n.getAttribute('title'),foregroundText(n,row)])
+        .map(normalize).filter(s=>/^technique\s*:/.test(s));
+      const values=[...new Set(cues.map(s=>{
+        const m=/^technique\s*:\s*((?:0|[1-9]\d?)(?:\.\d{1,2})?)(?:\s*\/\s*([1-9]\d?))?$/.exec(s);
+        return m&&(!m[2]||Number(m[2])===cap)?Number(m[1]):undefined;
+      }))];
+      if(values.length!==1||values[0]===undefined||values[0]>cap)continue;
+      known.push({name,cap,level:values[0]});
+    }
+    if(!known.length)return {short:'No verified Technique readings. Check the four games in Torn.',full:''};
+    const maxed=known.filter(game=>game.level===game.cap).length,missing=caps.length-known.length;
+    const statuses=known.map(game=>game.name+' '+game.level+'/'+game.cap).join('; ');
+    const state=maxed+'/4 games maxed.'+(missing?' '+missing+' unverified.':'');
+    return {short:maxed===4?state+' Check the honor in Torn.':(known.length===1?statuses+'. ':'')+state,
+      full:statuses+'. '+state};
+  }
   function selectedScamHint(host){
     const scope='.scamming-root';
     const selected=[...host.querySelectorAll('button.response-type-button[aria-pressed="true"]')].filter(button=>
@@ -2257,12 +2296,14 @@
       const skimmerPhase=key==='cardskimming'&&['install skimmer','recover skimmer'].includes(action);
       const venuePhase=venueAttempts[key]===action;
       const preserveOffer=key==='arson'&&currentSettings.goal==='preserve'&&action==='inquire';
-      if(preserveOffer||venuePhase||searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
+      const forgeryPhase=key==='forgery'&&(action==='begin forgery'||isForgeryWork(action));
+      if(forgeryPhase||preserveOffer||venuePhase||searchItem||skimmerPhase||(key==='arson'&&action==='collect')||(key==='scamming'&&action==='capitalize')||hustlePhase||burglaryPhase||crackingPhase||disposalPhase){
         // Semantic status containers can carry a hold without a nested span.
         // Only import exact negative signals, scoped to the same visible row.
         const holds=evidence('[role="status"],[role="alert"]')
           .map(el=>normalize(foregroundText(el,row,scope)))
-          .filter(cue=>preserveOffer?(preservationCue(cue)||genericActionHold(cue)):
+          .filter(cue=>forgeryPhase?(genericActionHold(cue)||(isForgeryWork(action)?forgeryStepHold(cue):forgeryStartHold(cue))):
+            preserveOffer?(preservationCue(cue)||genericActionHold(cue)):
             venuePhase?(venueHoldCue(cue)||!!searchItem&&searchAccessCue(cue,searchItem)):
             skimmerPhase?skimmerStageHold(action,normalizedStageTarget({label}),cue):disposalPhase?(disposalJobHold(cue)||disposalAcidHold(cue)):
             crackingPhase?crackingHoldCue(cue):hustlePhase?hustlingWagerHold(cue):
@@ -2572,6 +2613,7 @@
       stage,advisory:!!venueAdvice,handoff:handoffSlot==='do'?handoff:''}));
     compactMerit.hidden=!merit;
     const creditStatus=lineOfCreditMerit?lineOfCreditStatus(meritList):'';
+    const tekkers=key==='hustling'&&currentSettings.merit==='tekkers'&&!covered&&!invalidSkill?tekkersReadout(host):null;
     const meritContext=!merit?'Use Pick honor to choose a target. It won\u2019t change Do.':
       meritForward?merit.title+' · '+(authorized?'Only this honor\u2019s target.':'Turn on \u201cEnable one-click for this session\u201d to use Merit.'):
       covered?'Close Torn\u2019s dialog first.':invalidSkill?skillCorrection:shoreMerit?(shoreThingEvidence(meritList).reason||merit.reason):
@@ -2589,6 +2631,7 @@
     const glance=urbanMode&&!covered&&!invalidSkill?
       urbanLegendStatus(list,true,meritForward)+(meritForward&&!authorized?' One-click is off.':''):
       notoriousMerit&&!invalidSkill?notoriousStatus(meritList,true):
+      tekkers?tekkers.short:
       merit?.glance&&!merit.goal&&!covered&&!invalidSkill?merit.glance:
       covered||invalidSkill||(!meritForward&&targetedMerit)?
       meritContext.match(/^.{1,115}?[.!?](?=\s|$)/)?.[0]||
@@ -2600,7 +2643,7 @@
     const slimCaution=slimMerit?(forward&&picked.button!==meritPick?.button?
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
       !meritForward?'Wait for a clearly identified Skinny target.':''):'';
-    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
+    setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,tekkers?.full,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
     const doTarget=forward?picked:stage.choice;
     const mark=doTarget?.button||null;
     shownDoTarget=mark?arm('do',doTarget):null;
