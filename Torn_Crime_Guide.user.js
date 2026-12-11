@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.55
+// @version      0.13.0-beta.56
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.55';
+  const BUILD_VERSION='0.13.0-beta.56';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -1646,7 +1646,7 @@
   const levels=new Map();
   let pigRisk=false;
   let clearDiagnostics=()=>{};
-  let lastMark=null, lastMeritMark=null, findMerit, panel, status, advice, selector, riskWrap, riskCaption, riskHint, riskHelp, docs, title, skillInput,
+  let lastMark=null, lastMeritMark=null, findDo, findMerit, shownDoTarget=null, panel, status, advice, selector, riskWrap, riskCaption, riskHint, riskHelp, docs, title, skillInput,
     go, meritGo, meritSummary, compactDo, compactMerit, enable, pinList, enableLabel, pinHelp, nextHeadline, nextMeta, settings, scheme, strategyControl, extraWrap, meritControl, meritHelp, pigRiskLabel, pigRiskInput, guideLink, armed=false, timer=null, rendered='', pinned=null, displayed=Object.create(null), pinnedChoices=[],
     gesture=null, authorized=true, inClick=false, lastAction=-Infinity, handoff='', handoffSlot='do', observedRoute=null;
   // Torn PDA tab state supplements browser focus; it never arms a shortcut.
@@ -1668,7 +1668,7 @@
     lastMeritMark?.removeAttribute('data-tcg-merit-highlight'); lastMeritMark=null;
   }
   function clear(){
-    clearMark(); panel?.remove(); rendered=''; displayed=Object.create(null);gesture=null;pigRisk=false;
+    clearMark(); clearDiagnostics(); shownDoTarget=null; panel?.remove(); rendered=''; displayed=Object.create(null);gesture=null;pigRisk=false;
   }
   function make(tag, text) {
     const node=document.createElement(tag); if(text)node.textContent=text; return node;
@@ -1736,11 +1736,20 @@
       saveSettings(trimSettings(),{mode:selected});
     });
     label.append(selector); riskWrap.append(label,riskHint);
-    const refresh=make('button','Find recommended action'); refresh.type='button';
-    refresh.addEventListener('click', e=>{
+    findDo=make('button','Find recommended action'); findDo.type='button';findDo.hidden=true;
+    const jumpToShownTarget=read=>e=>{
       if(!e.isTrusted||!active())return;
-      update(); lastMark?.scrollIntoView({block:'center'});
-    });
+      gesture=null;
+      const expected=read();
+      update();
+      const current=read();
+      if(!modalOpen()&&expected&&current&&expected.rawRoute===current.rawRoute&&
+         expected.choice.button===current.choice.button&&
+         shortcutFingerprint(expected.choice)===shortcutFingerprint(current.choice)){
+        current.choice.button.scrollIntoView({block:'center'});
+      }
+    };
+    findDo.addEventListener('click',jumpToShownTarget(()=>shownDoTarget));
     settings=make('details'); settings.className='tcg-settings'; scheme=make('summary','Settings'); settings.append(scheme);
     enableLabel=make('label','Enable one-click for this session');
     enable=make('input'); enable.type='checkbox'; enable.style.minHeight='auto';
@@ -1775,19 +1784,8 @@
     settings.append(enableLabel,riskWrap,strategyLabel,meritLabel,meritHelp,extraWrap,pinHelp,pinList);
     const layout=make('div');layout.style.cssText='display:flex;gap:8px;flex-wrap:wrap;align-items:center';
     findMerit=make('button','Show Merit target'); findMerit.type='button'; findMerit.hidden=true;
-    findMerit.addEventListener('click',e=>{
-      if(!e.isTrusted||!active())return;
-      gesture=null;
-      const expected=displayed.merit;
-      update();
-      const current=displayed.merit;
-      if(expected&&current&&expected.rawRoute===current.rawRoute&&
-         expected.choice.button===current.choice.button&&
-         shortcutFingerprint(expected.choice)===shortcutFingerprint(current.choice)){
-        current.choice.button.scrollIntoView({block:'center'});
-      }
-    });
-    layout.append(refresh,findMerit);
+    findMerit.addEventListener('click',jumpToShownTarget(()=>displayed.merit));
+    layout.append(findDo,findMerit);
     go=make('button','Do');
     meritGo=make('button','Merit');
     compactDo=make('p');compactDo.id='tcg-compact-do';compactDo.className='tcg-compact';compactDo.setAttribute('role','status');
@@ -1889,12 +1887,13 @@
     report.style.cssText='box-sizing:border-box;width:100%;max-width:100%;margin-top:.5rem';
     const reportStatus=make('p');reportStatus.setAttribute('role','status');
     diagnostics.append(make('p','Shares only the build, crime, and button checks. Nothing is sent automatically.'),copyReport,report,reportStatus);
-    const resetDiagnostics=()=>{report.hidden=true;report.value='';setText(reportStatus,'');};
+    let copyAttempt=0;
+    const resetDiagnostics=()=>{copyAttempt++;report.hidden=true;report.value='';setText(reportStatus,'');};
     clearDiagnostics=()=>{diagnostics.open=false;resetDiagnostics();};
     diagnostics.addEventListener('toggle',()=>{if(!diagnostics.open)resetDiagnostics();});
     settings.addEventListener('toggle',()=>{if(!settings.open)clearDiagnostics();});
     copyReport.addEventListener('click',async e=>{
-      if(!e.isTrusted||!active()||!diagnostics.open||!settings.open||!panel?.contains(copyReport))return;
+      if(!e.isTrusted||!active()||!diagnostics.open||!riskHelp.open||!settings.open||!panel?.contains(copyReport))return;
       const key=trimSettings(),snapshotRoute=routeNow(),host=anchor();
       if(!key||key!==rendered||snapshotRoute!==observedRoute||!visible(host)||modalOpen())return;
       // A recent Torn mutation may still be waiting for the observer debounce.
@@ -1913,16 +1912,19 @@
         'Do: '+(go.disabled?'blocked':'ready'),
         'Merit: '+(!currentSettings.merit?'off':meritGo.disabled?'blocked':'ready')
       ];
+      const attempt=++copyAttempt;
       const payload=reportLines.join('\n');
       report.value=payload;report.hidden=false;
       setText(reportStatus,'Select the text to copy it manually.');
       try{
         await navigator.clipboard.writeText(payload);
-        if(routeNow()===snapshotRoute&&report.value===payload&&!report.hidden)
+        if(attempt===copyAttempt&&active()&&routeNow()===snapshotRoute&&settings.open&&riskHelp.open&&diagnostics.open&&
+            report.value===payload&&!report.hidden)
           setText(reportStatus,'Copied. Share it only if you want help finding the issue.');
       }catch(_){/* Keep the selectable text available if the browser cannot copy. */}
     });
     riskHelp=make('details');riskHelp.append(make('summary','Recommendations & help'),card,meritSummary,layout,advice,sources,diagnostics);
+    riskHelp.addEventListener('toggle',()=>{if(!riskHelp.open)clearDiagnostics();});
     settings.append(pigRiskLabel,riskHelp);
     panel.append(title,actions,compactDo,compactMerit,settings);
   }
@@ -2448,7 +2450,10 @@
       'Do follows your normal strategy. Wait for Merit rather than risking your Skinny streak on another target.':
       !meritForward?'Wait for a clearly identified Skinny target.':''):'';
     setText(meritSummary,[handoffSlot==='merit'?handoff:'',meritContext,slimCaution,urban,notoriousMerit?notoriousStatus(meritList):''].filter(Boolean).join(' '));
-    const mark=(forward?picked:stage.choice)?.button||null;
+    const doTarget=forward?picked:stage.choice;
+    const mark=doTarget?.button||null;
+    shownDoTarget=mark?arm('do',doTarget):null;
+    findDo.hidden=!mark;
     const meritMark=meritForward?meritPick.button:null;
     const distinctMeritMark=meritMark===mark?null:meritMark;
     if(lastMark!==mark){
