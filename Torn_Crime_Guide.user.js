@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.82
+// @version      0.13.0-beta.83
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.82';
+  const BUILD_VERSION='0.13.0-beta.83';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -2141,7 +2141,8 @@
     };
     return read(root);
   }
-  const modalOpen=()=>[...document.querySelectorAll('[role="dialog"],[aria-modal="true"], dialog[open]')].some(visible);
+  const nativeModalSelector='[role="dialog"],[aria-modal="true"], dialog[open]';
+  const modalOpen=()=>[...document.querySelectorAll(nativeModalSelector)].some(visible);
   const searchVirtualRow='[class^="virtualItem__"],[class*=" virtualItem__"]';
   const searchVirtualList='[class^="virtualList__"],[class*=" virtualList__"]';
   const searchCurrentCrime='[class^="currentCrime__"],[class*=" currentCrime__"]';
@@ -3023,7 +3024,8 @@
   // DOM mutation. Refresh the recommendation, not the armed action.
   const refreshAfterVisualEffect=e=>{
     if(!e.isTrusted||e.pseudoElement||!armed||!active()||panel?.contains(e.target))return;
-    const region='.crime-root,#crimes-root,main,#mainContainer';
+    // Native dialogs can be rendered in a portal outside the crime root.
+    const region='.crime-root,#crimes-root,main,#mainContainer,'+nativeModalSelector;
     if(e.target.closest?.(region)||e.target.querySelector?.(region))schedule();
   };
   document.addEventListener('animationend',refreshAfterVisualEffect,true);
@@ -3040,7 +3042,7 @@
       if(records.some(r=>!panel?.contains(r.target)))schedule();
     }).observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
       // The existing root selectors also depend on id (e.g. #crimes-root).
-      attributeFilter:['id','disabled','hidden','inert','aria-hidden','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','data-tt-chance-disabled','aria-pressed','aria-selected']});
+      attributeFilter:['id','disabled','hidden','inert','aria-hidden','aria-modal','aria-disabled','aria-busy','data-state','aria-label','title','role','class','open','aria-valuenow','style','data-disabled','data-tt-chance-disabled','aria-pressed','aria-selected']});
   }
   if(document.body)observeCrimePage();
   else document.addEventListener('DOMContentLoaded',observeCrimePage,{once:true});
