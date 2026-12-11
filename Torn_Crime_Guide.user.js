@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn Crime Guide
 // @namespace    torn-crime-guide-private
-// @version      0.13.0-beta.81
+// @version      0.13.0-beta.82
 // @description  Crimes 2.0 advice and an optional one-input, one-native-action shortcut. No timers, requests, or retries for actions.
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/loader.php?sid=crimes*
@@ -12,7 +12,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const BUILD_VERSION='0.13.0-beta.81';
+  const BUILD_VERSION='0.13.0-beta.82';
   // Sources are the corresponding pages at wiki.torn.com. Advice is not calibrated odds.
   const profiles = {
     searchforcash:['Search For Cash','Search_For_Cash',
@@ -3021,10 +3021,15 @@
   window.addEventListener('resize',schedule,{passive:true});
   // CSS can finish showing or hiding part of the crime panel without any
   // DOM mutation. Refresh the recommendation, not the armed action.
-  document.addEventListener('animationend',e=>{
+  const refreshAfterVisualEffect=e=>{
     if(!e.isTrusted||e.pseudoElement||!armed||!active()||panel?.contains(e.target))return;
     const region='.crime-root,#crimes-root,main,#mainContainer';
     if(e.target.closest?.(region)||e.target.querySelector?.(region))schedule();
+  };
+  document.addEventListener('animationend',refreshAfterVisualEffect,true);
+  document.addEventListener('transitionend',e=>{
+    if(/^(opacity|visibility|display|content-visibility|pointer-events)$/.test(e.propertyName))
+      refreshAfterVisualEffect(e);
   },true);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();else schedule();});
   // PDA can override document-end. Defer only observation, not the trusted-input gate.
