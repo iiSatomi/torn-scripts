@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#101f34"><title>Frostbite Image Tool</title><link rel="icon" href="images/home/logo.webp">
-<link rel="stylesheet" href="ui/frostbite-1eef26de9d.css"><link rel="preload" as="script" href="ui/studio-02b7d4aa42.js"><link rel="preload" as="image" href="images/home/hero.webp"><meta name="description" content="Create Frostbite charts, newsletters, posters and linked menus. Browse the faction art library."></head>
+<link rel="stylesheet" href="ui/frostbite-1eef26de9d.css"><link rel="preload" as="script" href="ui/studio-a3d043cc7e.js"><link rel="preload" as="image" href="images/home/hero.webp"><meta name="description" content="Create Frostbite charts, newsletters, posters and linked menus. Browse the faction art library."><script src="ui/thumbnail-9a828362df.js"></script></head>
 <body>
 <section id="start" aria-label="Frostbite Image Tool home" hidden></section>
 <header>
@@ -40,8 +40,8 @@
   document.getElementById(id).textContent=await r.text();
  };
  try{
-  await Promise.all([setup('assets','ui/assets-ebcf0124d3.json'),setup('bannerData','initial-000ab6e29.json')]);
-  const s=document.createElement('script');s.src='ui/studio-02b7d4aa42.js';s.onerror=error;document.body.appendChild(s)
+  await Promise.all([setup('assets','ui/assets-ebcf0124d3.json'),setup('bannerData','initial-2a49d1190.json')]);
+  const s=document.createElement('script');s.src='ui/studio-a3d043cc7e.js';s.onerror=error;document.body.appendChild(s)
  }catch{error()}
  function error(){const el=document.querySelector('#loading span');el.textContent='Unable to load the editor. Check your connection and refresh.'}
 })();

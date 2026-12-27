@@ -71,7 +71,7 @@ function showMore(){
   if(x.height&&x.width<1.12*x.height&&x.type!=='Icons'&&x.type!=='Badges')art.classList.add('tall');
   else if(x.height&&x.width<2.5*x.height)art.classList.add('small');
   img.onerror=()=>{if(img.src!==x.src)img.src=x.src;else art.classList.add('missing')};
-  img.src=x.thumb;
+  if(window.frostbitePreview)window.frostbitePreview(img,x.thumb);else img.src=x.thumb;
   batch.append(item)
  }
  gallery.append(batch);

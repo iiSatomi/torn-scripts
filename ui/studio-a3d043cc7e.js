@@ -1652,7 +1652,7 @@ function loadCatalog(pane){
  const kind=pane.dataset.catalog,items=catalogItems(kind),map=new Map(items.map(b=>[b.id,b.thumb||b.src]));
  pane.querySelectorAll('[data-words]:not([hidden])').forEach(el=>{
   const img=el.querySelector('img'),src=map.get(el.dataset.v);
-  if(src&&!img.hasAttribute('src'))img.src=src;
+  if(src&&!img.hasAttribute('src')&&!img.dataset.full){if(window.frostbitePreview)window.frostbitePreview(img,src);else img.src=src}
  });
 }
 function galleryUI(kind){
