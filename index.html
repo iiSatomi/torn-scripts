@@ -40,7 +40,7 @@
   document.getElementById(id).textContent=await r.text();
  };
  try{
-  await Promise.all([setup('assets','ui/assets-ebcf0124d3.json'),setup('bannerData','initial-2a49d1190.json')]);
+  await Promise.all([setup('assets','ui/assets-ebcf0124d3.json'),setup('bannerData','ui/designs-263e4c3c8f.json')]);
   const s=document.createElement('script');s.src='ui/studio-a3d043cc7e.js';s.onerror=error;document.body.appendChild(s)
  }catch{error()}
  function error(){const el=document.querySelector('#loading span');el.textContent='Unable to load the editor. Check your connection and refresh.'}
