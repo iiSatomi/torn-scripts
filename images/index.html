@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#081421">
+<title>Image library · Frostbite Image Tool</title>
+<link rel="stylesheet" href="gallery.css">
+<script src="discovery.js" defer></script>
+<script src="gallery.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+ <symbol id="house" viewBox="0 0 24 24"><path d="M3.5 10 12 3l8.5 7v10a1 1 0 0 1-1 1H15v-8H9v8H4.5a1 1 0 0 1-1-1Z"/></symbol>
+ <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+ <symbol id="refresh-icon" viewBox="0 0 24 24"><path d="M20.7 10A9 9 0 0 0 5 6l-2 3m0 0V3m0 6h6M3.3 14A9 9 0 0 0 19 18l2-3m0 0v6m0-6h-6"/></symbol>
+ <symbol id="search-icon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.6"/><path d="m16 16 5 5"/></symbol>
+ <symbol id="download-icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+ <symbol id="external" viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6M15 3h6v6m0-6L10 14"/></symbol>
+ <symbol id="close-icon" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+ <symbol id="prev-icon" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+</svg>
+<nav><div class="wrap row">
+ <a class="home button" href="../index.html"><svg><use href="#house"/></svg>Main menu</a>
+ <button id="refresh"><svg><use href="#refresh-icon"/></svg><span>Refresh</span></button>
+</div></nav>
+<header><div class="wrap"><div class="brand">Frostbite</div><h1>Image library</h1></div></header>
+<main class="wrap">
+ <div class="filters">
+  <label class="search"><svg><use href="#search-icon"/></svg><input id="query" type="search" placeholder="Search images" aria-label="Search images" autocomplete="off"></label>
+  <select id="collection" aria-label="Collection"><option value="">All images</option></select>
+  <select id="color" aria-label="Color"><option value="">All colors</option></select>
+ </div>
+ <div id="alert" role="status" hidden></div>
+ <aside><h2>Collections</h2><div id="categories"></div></aside>
+ <section aria-labelledby="title">
+  <div class="row results">
+   <h2 id="title">All images</h2><span id="count" role="status">Loading…</span><button id="clear" hidden>Clear filters</button>
+  </div>
+  <noscript>Turn on JavaScript to browse images.</noscript>
+  <div id="gallery"></div>
+  <div id="empty" hidden><h3>No matches</h3><p>Try a different search or clear your filters.</p><button class="primary" id="reset">Show all images</button></div>
+  <button id="more" hidden>Show more</button>
+ </section>
+</main>
+<template id="card">
+ <article>
+  <button class="art" type="button"><img loading="lazy" decoding="async" alt=""></button>
+  <div class="row caption"><div><h3></h3><p></p></div><button class="copy" type="button"><svg><use href="#copy"/></svg>Copy link</button></div>
+ </article>
+</template>
+<dialog id="detail" aria-labelledby="name">
+ <div class="row dialogTop">
+  <a class="home button" href="../index.html"><svg><use href="#house"/></svg>Main menu</a>
+  <button id="prev" aria-label="Previous image"><svg><use href="#prev-icon"/></svg></button>
+  <span id="position"></span>
+  <button id="next" aria-label="Next image"><svg><use href="#prev-icon"/></svg></button>
+  <button id="close" aria-label="Close preview" autofocus><svg><use href="#close-icon"/></svg></button>
+ </div>
+ <div class="picture"><img id="full" alt=""></div>
+ <div class="details">
+  <h2 id="name"></h2><p id="meta"></p>
+  <div class="url"><input readonly id="link" aria-label="Direct image URL"><button class="primary" id="copyUrl"><svg><use href="#copy"/></svg>Copy link</button></div>
+  <div class="actions">
+   <button class="primary" id="insert" hidden>Add to canvas</button>
+   <a id="original" href="#" class="button" target="_blank" rel="noopener noreferrer"><svg><use href="#external"/></svg>Open image</a>
+   <a id="download" href="#" class="button" download><svg><use href="#download-icon"/></svg>Download</a>
+   <button id="html">Copy Torn HTML</button>
+  </div>
+  <div id="manual" hidden><p>Select and copy this text manually.</p><textarea id="manualText" rows="3" readonly aria-label="Copy manually"></textarea></div>
+ </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
