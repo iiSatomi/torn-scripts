@@ -45,6 +45,8 @@ aside h2{font-size:13px;color:var(--dim);font-weight:650;letter-spacing:.12em;te
 #categories button span{color:#8fabbe;font-size:12px;font-variant-numeric:tabular-nums}
 .results{min-height:38px;margin-bottom:13px;gap:11px;flex-wrap:wrap}
 #count{color:var(--dim);font-size:13px}
+#scope{margin:0 0 15px;padding-left:12px;border-left:2px solid var(--sky);color:#c0d8e7}
+#categories button[value="My Creations"]{color:var(--sky)}
 #clear{background:none;color:var(--sky);border:0;padding:0 4px;margin-left:auto;min-height:38px}
 #gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--g)}
 article{min-width:0;display:flex;flex-direction:column;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:14px}

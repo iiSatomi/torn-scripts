@@ -3,6 +3,9 @@
 const $=id=>document.getElementById(id),root=new URL('../',document.baseURI);
 const gallery=$('gallery'),detail=$('detail'),query=$('query'),category=$('collection'),tone=$('color');
 const fresh='New uploads',order=['Headers','Footers','Banners','Blank headers','Buttons','Posters','Badges','Backgrounds','Artwork','Icons','Dividers','Overlays'];
+const mine='My Creations',creations='All creations';
+const initial=new URLSearchParams(location.search).get('view');
+let initialFilter=initial==='mine'?mine:initial==='creations'?creations:'';
 const text=v=>String(v||'').trim(),norm=v=>text(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 const count=n=>n.toLocaleString('en-US');
 const path=v=>{
@@ -16,13 +19,15 @@ function prepare(data){
  const seen=new Set(),standard=[],newUploads=[];
  for(const item of data){
   if(!item)continue;
-  const src=path(item.path);
+  const src=location.origin==='https://frostbite-publisher.twist610.chatgpt.site'?new URL(item.path,'https://iisatomi.github.io/torn-scripts/').href:path(item.path);
   if(!src||seen.has(src))continue;
   seen.add(src);
   const file=new URL(src).pathname.split('/').pop();
   const title=text(item.title||file)||'Frostbite',color=text(item.color||item.palette),type=text(item.category)||'Artwork';
 
-  const x={...item,src,file,type,title,color,thumb:path(item.thumb)||src,keywords:norm([title,type,color,item.collection,file].join(' '))};
+  const visual=path(item.path)+(item.version?'?v='+item.version.slice(0,12):'');
+  const x={...item,src,visual,file,type,title,color,thumb:path(item.thumb)||visual,
+    keywords:norm([title,type,color,item.collection,file,item.mine?mine:'',item.creation?'creations':''].join(' '))};
   if(x.fresh)newUploads.push(x);
   else standard.push(x)
  }
@@ -35,13 +40,16 @@ function message(msg){
  timer=setTimeout(()=>toast.hidden=true,2400)
 }
 function filters(){
- const old=category.value,selected=tone.value;
- const types=new Map([['',all.length]]);
+ const old=initialFilter||category.value,selected=tone.value;
+ initialFilter='';
+ const types=new Map([['',all.length],[mine,0],[creations,0]]);
  for(const x of all){
   if(x.fresh)types.set(fresh,(types.get(fresh)||0)+1);
+  if(x.creation)types.set(creations,types.get(creations)+1);
+  if(x.mine)types.set(mine,types.get(mine)+1);
   types.set(x.type,(types.get(x.type)||0)+1)
  }
- const preferred=['',fresh,...order];
+ const preferred=['',mine,creations,fresh,...order];
  const keys=[...new Set([...preferred,...types.keys()])].filter(key=>types.has(key));
  const cats=$('categories');
  cats.replaceChildren();category.replaceChildren();
@@ -67,7 +75,7 @@ function showMore(){
   const title=join(x.title,x.color);
   art.setAttribute('aria-label','Preview '+title);c.setAttribute('aria-label','Copy link for '+title);
   item.querySelector('h3').textContent=x.title;
-  item.querySelector('p').textContent=join(x.type,x.color);
+  item.querySelector('p').textContent=join(x.type,x.color,x.mine?'Published here':'');
   if(x.height&&x.width<1.12*x.height&&x.type!=='Icons'&&x.type!=='Badges')art.classList.add('tall');
   else if(x.height&&x.width<2.5*x.height)art.classList.add('small');
   img.onerror=()=>{if(img.src!==x.src)img.src=x.src;else art.classList.add('missing')};
@@ -81,9 +89,17 @@ function showMore(){
 function filter(){
  gallery.dataset.type=category.value;
  const cat=category.value,c=tone.value,terms=norm(query.value).split(' ').filter(Boolean);
- matches=all.filter(x=>(!cat||(cat===fresh?x.fresh:x.type===cat))&&(!c||c===x.color)&&terms.every(t=>x.keywords.includes(t)));
+ const inCollection=x=>!cat||(cat===fresh?x.fresh:cat===mine?x.mine:cat===creations?x.creation:x.type===cat);
+ matches=all.filter(x=>inCollection(x)&&(!c||c===x.color)&&terms.every(t=>x.keywords.includes(t)));
+ if(cat===mine)matches.sort((a,b)=>a.rank-b.rank);
  for(const b of $('categories').children)b.setAttribute('aria-pressed',String(b.value===cat));
  $('title').textContent=cat||'All images';
+ const scope=$('scope');
+ scope.hidden=cat!==mine&&cat!==creations;
+ scope.textContent=cat===mine?'Your published images on this device. Private drafts stay in the editor.':'Public images published by all Frostbite editors.';
+ const blank=!c&&!terms.length&&!scope.hidden;
+ $('empty').querySelector('h3').textContent=blank?'No published images yet':'No matches';
+ $('empty').querySelector('p').textContent=blank?(cat===mine?'Check All creations for images published on another device.':'New images will appear here after publication.'):'Try a different search or clear your filters.';
  $('count').textContent=count(matches.length)+(matches.length===1?' image':' images');
  $('empty').hidden=!!matches.length;
  $('clear').hidden=!(cat||c||query.value);
@@ -107,7 +123,7 @@ function preview(i){
  img.alt=x.title;img.parentElement.classList.remove('missing');
  img.onerror=()=>img.parentElement.classList.add('missing');
  img.onload=()=>setSize(dims(img.naturalWidth,img.naturalHeight));
- img.src=x.src;
+ img.src=x.visual;
  if(!detail.open)detail.showModal();
  detail.scrollTop=0
 }
@@ -137,15 +153,23 @@ async function load(refresh=false){
   const data=await window.loadFrostbiteLibrary(refresh);
   if(!Array.isArray(data))throw Error();
   const incoming=prepare(data);if(!incoming.length)throw Error();
-  if(!data.offline||!all.length){all=incoming;filters();filter()}
+  if(!data.offline||!all.length||incoming.some(x=>x.mine&&!all.some(y=>y.mine&&y.path===x.path))){all=incoming;filters();filter()}
   if(data.offline){alert.textContent='Showing the saved library. Refresh to check GitHub for new uploads.';alert.hidden=false}
   else if(refresh)message('Library updated · '+count(all.length)+' images');
  }catch{
   alert.textContent=all.length?'Could not check for new images. Your current library is still available.':'Could not load images. Check your connection and choose Refresh.';
   alert.hidden=false;
   if(!all.length)$('count').textContent='Unavailable'
- }finally{b.disabled=false;b.querySelector('span').textContent='Refresh'}
+ }finally{b.disabled=false;b.querySelector('span').textContent='Refresh';if(relist)syncLocal()}
 }
+let relist=false;
+function syncLocal(){
+ if(detail.open||$('refresh').disabled){relist=true;return}
+ relist=false;load()
+}
+window.addEventListener('storage',e=>{
+ if(e.key==='frostbite:published:v1'||e.key===null)syncLocal()
+});
 $('refresh').onclick=()=>load(true);
 $('clear').onclick=$('reset').onclick=reset;
 $('more').onclick=showMore;
@@ -163,7 +187,7 @@ gallery.onclick=e=>{
 };
 $('link').onclick=e=>e.target.select();
 $('close').onclick=()=>detail.close();
-detail.onclose=()=>{$('full').removeAttribute('src');$('toast').hidden=true};
+detail.onclose=()=>{$('full').removeAttribute('src');$('toast').hidden=true;if(relist)syncLocal()};
 detail.onclick=e=>{
  if(e.target!==detail)return;
  const r=detail.getBoundingClientRect();
