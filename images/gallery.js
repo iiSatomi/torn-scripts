@@ -23,7 +23,7 @@ function prepare(data){
   if(!src||seen.has(src))continue;
   seen.add(src);
   const file=new URL(src).pathname.split('/').pop();
-  const title=text(item.title||file)||'Frostbite',color=text(item.color||item.palette),type=text(item.category)||'Artwork';
+  const title=(item.creation?text(item.title||file).replace(/ [a-f0-9]{8}$/i,''):text(item.title||file))||'Frostbite',color=text(item.color||item.palette),type=text(item.category)||'Artwork';
 
   const visual=path(item.path)+(item.version?'?v='+item.version.slice(0,12):'');
   const x={...item,src,visual,file,type,title,color,thumb:path(item.thumb)||visual,
@@ -66,6 +66,36 @@ function filters(){
  if(colors.includes(selected))tone.value=selected;
  tone.disabled=!colors.length
 }
+// GitHub's tree can update before Pages deploys. Keep the public share URL
+// stable while an image preview falls back to the same file on gh-pages.
+function creationPreview(img,x,host,loaded){
+ const previous=img._frostCleanup;
+ if(previous)previous();
+ let retries=0,timerId=0;
+ const wait=[5000,12000,25000,45000,75000];
+ const raw='https://raw.githubusercontent.com/iiSatomi/torn-scripts/gh-pages/'+x.path;
+ const note=document.createElement('span');
+ note.textContent='Publishing preview…';
+ note.style.cssText='position:absolute;inset:0;display:grid;place-items:center;color:#bceeff;background:#102638;font:600 13px system-ui;pointer-events:none';
+ function clean(){clearTimeout(timerId);note.remove();img.onerror=null;img.onload=null;img._frostCleanup=null}
+ img._frostCleanup=clean;
+ host.classList.remove('missing');
+ img.referrerPolicy='no-referrer';
+ img.onload=()=>{clean();if(loaded)loaded()};
+ img.onerror=()=>{
+  if(!img.isConnected)return clean();
+  if(!retries++){img.src=raw+'?v='+(x.version||'new');return}
+  const pause=wait[retries-2];
+  if(!pause){clean();host.classList.add('missing');return}
+  if(!note.isConnected)host.append(note);
+  timerId=setTimeout(()=>{
+   if(!img.isConnected||img._frostCleanup!==clean)return clean();
+   const target=new URL(x.src);target.searchParams.set('v',Date.now().toString(16));
+   img.src=target.href
+  },pause)
+ };
+ img.src=x.visual
+}
 function showMore(){
  const batch=document.createDocumentFragment(),end=Math.min(matches.length,shown+24);
  while(shown<end){
@@ -78,8 +108,11 @@ function showMore(){
   item.querySelector('p').textContent=join(x.type,x.color,x.mine?'Published here':'');
   if(x.height&&x.width<1.12*x.height&&x.type!=='Icons'&&x.type!=='Badges')art.classList.add('tall');
   else if(x.height&&x.width<2.5*x.height)art.classList.add('small');
-  img.onerror=()=>{if(img.src!==x.src)img.src=x.src;else art.classList.add('missing')};
-  if(window.frostbitePreview)window.frostbitePreview(img,x.thumb);else img.src=x.thumb;
+  if(x.creation)creationPreview(img,x,art);
+  else{
+   img.onerror=()=>{if(img.src!==x.src)img.src=x.src;else art.classList.add('missing')};
+   if(window.frostbitePreview)window.frostbitePreview(img,x.thumb);else img.src=x.thumb
+  }
   batch.append(item)
  }
  gallery.append(batch);
@@ -121,9 +154,14 @@ function preview(i){
  $('manual').hidden=true;
  $('link').value=x.src;$('original').href=x.src;$('download').href=x.src;$('download').download=x.file;
  img.alt=x.title;img.parentElement.classList.remove('missing');
- img.onerror=()=>img.parentElement.classList.add('missing');
- img.onload=()=>setSize(dims(img.naturalWidth,img.naturalHeight));
- img.src=x.visual;
+ img._frostCleanup?.();
+ const loaded=()=>setSize(dims(img.naturalWidth,img.naturalHeight));
+ if(x.creation)creationPreview(img,x,img.parentElement,loaded);
+ else{
+  img.onerror=()=>img.parentElement.classList.add('missing');
+  img.onload=loaded;
+  img.src=x.visual
+ }
  if(!detail.open)detail.showModal();
  detail.scrollTop=0
 }
@@ -162,6 +200,23 @@ async function load(refresh=false){
   if(!all.length)$('count').textContent='Unavailable'
  }finally{b.disabled=false;b.querySelector('span').textContent='Refresh';if(relist)syncLocal()}
 }
+// Let an open library catch new commits without rebuilding an unchanged view.
+let scanning=false;
+async function watchLibrary(){
+ if(scanning||document.hidden||detail.open||$('refresh').disabled||!all.length)return;
+ scanning=true;
+ try{
+  const data=await window.loadFrostbiteLibrary();
+  if(data.offline||detail.open||document.hidden||$('refresh').disabled)return;
+  const updated=prepare(data);
+  if(!updated.length||updated.length===all.length&&updated.every((x,i)=>x.path===all[i].path&&x.version===all[i].version&&x.mine===all[i].mine))return;
+  const keep=shown;
+  all=updated;filters();filter();
+  while(shown<Math.min(keep,matches.length))showMore()
+ }catch{}finally{scanning=false}
+}
+setInterval(watchLibrary,95000);
+document.addEventListener('visibilitychange',watchLibrary);
 let relist=false;
 function syncLocal(){
  if(detail.open||$('refresh').disabled){relist=true;return}
@@ -187,7 +242,7 @@ gallery.onclick=e=>{
 };
 $('link').onclick=e=>e.target.select();
 $('close').onclick=()=>detail.close();
-detail.onclose=()=>{$('full').removeAttribute('src');$('toast').hidden=true;if(relist)syncLocal()};
+detail.onclose=()=>{$('full')._frostCleanup?.();$('full').removeAttribute('src');$('toast').hidden=true;if(relist)syncLocal()};
 detail.onclick=e=>{
  if(e.target!==detail)return;
  const r=detail.getBoundingClientRect();
