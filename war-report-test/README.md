@@ -1,15 +1,12 @@
-# War Report pre-war test build — 1.9.1-beta.5
+# War Report pre-war test build — 1.9.1-beta.6
 
-This is an isolated test build of the existing War Payout Calculator / War Report userscript, not a replacement for the stable main or Greasy Fork release. Install/update the matching test userscript only; keep just one instance enabled. The namespace is unchanged. No native Torn credit submissions were performed. Existing locked receipts are not automatically recalculated.
+Isolated test build of the existing War Payout Calculator / War Report userscript; main and Greasy Fork remain unchanged. Install/update the matching test userscript only. Namespace retained; existing locked receipts are not recalculated automatically.
 
-## Changes
-- Recovered previously delivered cost and two-way automatic budget calculations; planning mode cannot show named payout totals or prepare credits.
-- Handle chain `0`/`null` duplicates consistently ahead of the API change; missing and genuinely conflicting data remain review-only.
-- Do not pay confirmed non-ranked successful attacks ending at the war's final second; ordinary enemy-only behavior otherwise unchanged. Refresh old cached counts for the upcoming war.
-- Resolve a formerly live war's current scope before loading evidence.
-- Re-open a previously zero-dollar, automatically skipped member when a reviewed amount becomes payable; retain manually skipped and credited receipts.
-- Keep negative CSV numbers numeric and formula-like strings escaped. PDA clipboard feedback now requires observed completion and retires stale feedback.
-- Escape smart quotes for PDA parsing.
+## Ranked eligibility
+Hit pay requires a successful Attacked/Mugged/Hospitalized result, positive respect, the explicit ranked-war flag, and the selected faction attacking the selected opponent. Interrupted/zero-score wins, unranked, outside and unknown results are not payable hits. Failed/assist/defend categories remain separate and need matched war sides and the ranked flag. A bounded late completion may count only when final member counts and scores reconcile. Completed drafts must reconcile the official faction/member report before export or new credits; old caches require refresh. Live drafts are provisional.
+
+## Optional faction score target
+In Payouts, enable Faction score cutoff, enter the faction's cumulative score (not the lead, chain ordinal or decaying win target), and load evidence for the finished war. Exact recorded respect accumulates from scoring attacks; no recomputation of chain modifiers. The hit reaching/crossing the target remains payable. Verified hits in later seconds are withheld and listed by member, attack ID, score, and TCT. Ambiguous same-second hits are kept payable for review; verified late boundary events require sufficient timing separation. Chain and score exclusions are a union. Unknown scoring templates, incomplete or conflicting logs and report mismatches block deductions rather than guessing. CSV and styled payout sheets include cutoff details; Hit Audit distinguishes unranked attacks already unpaid.
 
 ## Validation
-108 local Node tests passed, plus independent randomized calculation/raffle assertions and Chromium browser regressions at phone and desktop widths using synthetic APIs and mocked clipboard/share bridge. Verified actual PNG construction, expected/loaded budget modes, denied clipboard and stale clipboard completion. Physical PDA, live API data, Torn forum paste and real payments were not tested. The chain-goal exclusion refers to chain ordinals; it does not enforce a faction score target. Review counts and locked payout before manual crediting.
+114 Node test entries passed (including 25 score-specific synthetic cases, strict API/report integration and legacy regressions), plus Chromium phone/desktop browser passes covering cutoff, ties, mismatch, combined rules, CSV, graphic and rich HTML exports. No real Torn credits, gameplay, physical PDA or real forum paste were performed. Refresh from the test link and review final counts before paying.
