@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1a2a"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; img-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://api.torn.com; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>War tools · Frostbite Image Tool</title>
+<link rel="icon" href="../images/home/logo.webp">
+<link rel="stylesheet" href="../ui/faction.css?v=1"><link rel="stylesheet" href="war.css?v=1">
+<script defer src="../ui/faction.js?v=1"></script><script defer src="data.js?v=1"></script><script defer src="chart.js?v=1"></script><script defer src="war.js?v=1"></script>
+</head>
+<body>
+<header class="mast" id="mast"></header>
+<main class="frame">
+ <div class="intro">
+  <div><h1>War tools</h1><p>Explore ranked war hits and build shareable reports.</p></div>
+  <div class="actions"><button id="demo" hidden>Demo</button><button id="import"><i data-icon="open"></i>Import JSON</button><button class="primary" id="connect"><i data-icon="refresh"></i>Load from Torn</button></div>
+ </div>
+ <div class="stack">
+  <div class="notice warning" id="warning" role="alert" hidden></div>
+  <section class="panel" id="summary">
+   <div class="between" id="summaryTop"><div class="row"><span class="tag" id="tag"></span><small id="when"></small></div><div class="row"><button class="quiet" id="swap">Swap sides</button><button id="reload" class="quiet" hidden><i data-icon="refresh"></i>Refresh</button><button id="forget" class="quiet" hidden>Clear key</button></div></div>
+   <div class="scoreboard">
+    <div class="teams">
+     <div><strong id="home"></strong><b id="ours"></b></div>
+     <div><span id="away"></span><b id="theirs"></b></div>
+     <div class="track"><div id="fill"></div></div>
+    </div>
+    <div id="stats"></div>
+   </div>
+  </section>
+  <section class="builder">
+   <div class="panel" id="settings">
+    <div class="bar"><h2>Chart settings</h2><button class="quiet" id="reset">Reset</button></div>
+    <div class="pad stack">
+     <label>Chart type<select id="kind"><option value="bars">Leaderboard</option><option value="line">Activity timeline</option><option value="donut">Outcomes</option></select></label>
+     <label>Chart title<input type="text" maxlength="58" id="title"></label>
+     <div class="stack" id="ranking">
+      <label>Rank by<select id="metric"></select></label>
+      <label>Members shown<select id="limit"><option>5</option><option selected>10</option><option>15</option><option>20</option><option>25</option></select></label>
+     </div>
+     <div class="stack" hidden id="detail">
+      <label>Member<select id="player"></select></label>
+      <label>Attacks<select id="direction"><option value="both">Both directions</option><option value="out">Outgoing</option><option value="in">Incoming</option></select></label>
+      <div class="two" id="timeline">
+       <label>Interval<select id="interval"><option value="900">15 minutes</option><option value="3600" selected>Hourly</option><option value="10800">3 hours</option><option value="21600">6 hours</option><option value="86400">24 hours</option></select></label>
+       <label>Count<select id="count"><option value="win">Wins</option><option value="all">Attempts</option><option value="assist">Assists</option></select></label>
+      </div>
+      <label class="check" id="cumulativeBox"><input type="checkbox" id="cumulative">Cumulative totals</label>
+     </div>
+     <div class="between"><label for="accent">Accent color</label><div id="swatches" class="row"><button style="--color:#62d6ff" data-color="#62d6ff" title="Ice blue" aria-label="Ice blue"></button><button style="--color:#62f0cf" data-color="#62f0cf" title="Mint" aria-label="Mint"></button><button style="--color:#afbcff" data-color="#afbcff" title="Periwinkle" aria-label="Periwinkle"></button><input id="accent" type="color" value="#62d6ff" title="Custom color"></div></div>
+     <p class="muted" id="definition"></p><p class="notice" id="needsDetails" hidden>Load detailed hits to unlock timelines, attack outcomes and the hit log.</p>
+    </div>
+   </div>
+   <div class="panel" id="graphic">
+    <div class="bar"><h2 class="row"><i data-icon="chart"></i>Chart preview</h2><div class="actions"><button id="copy"><i data-icon="copy"></i>Copy<span class="wide"> image</span></button><button class="primary" id="png"><i data-icon="save"></i>Save PNG</button></div></div>
+    <div class="sheet"><canvas id="chart" aria-label="War chart" role="img"></canvas></div>
+    <small id="chartNote"></small>
+   </div>
+  </section>
+  <section class="panel" id="dataPanel">
+   <div class="bar">
+    <div class="segment"><button id="members" aria-pressed="true">Members</button><button id="log" aria-pressed="false">Hit log</button></div>
+    <div class="actions"><input type="search" placeholder="Filter by player or ID" aria-label="Filter by player or ID" id="filter"><select hidden id="side" aria-label="Filter by direction"><option value="both">All attacks</option><option value="out">Outgoing</option><option value="in">Incoming</option></select><select id="outcome" aria-label="Filter by result" hidden></select><button id="csv"><i data-icon="save"></i>CSV</button></div>
+   </div>
+   <div class="scroller"><table><thead id="columns"></thead><tbody id="rows"></tbody></table></div>
+   <div class="between pad"><small id="page"></small><div class="actions"><button id="back">Previous</button><button id="next">Next</button></div></div>
+  </section>
+ </div>
+ <footer class="between"><a href="../">Back to Image Tool</a><a href="../announcements/">Make an announcement</a></footer>
+</main>
+<dialog id="connection">
+ <div class="bar"><h2>Load a ranked war</h2><button class="quiet icon" data-close aria-label="Close"><i data-icon="close"></i></button></div>
+ <div class="pad stack">
+  <div id="login" class="stack">
+   <label>Torn API key<input type="password" id="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key here"></label>
+   <p class="muted">Use public access for completed reports. Detailed attacks require Limited access to faction attacks and faction API permission. A Full Access key is unnecessary.</p>
+   <p class="muted">Your browser sends the key only to api.torn.com and keeps it in memory for this page. Clear it with Clear key or reload the page. <a target="_blank" rel="noopener noreferrer" href="https://www.torn.com/preferences.php#tab=api">Manage Torn keys</a></p>
+   <button id="list" class="primary">Find my wars</button>
+  </div>
+  <div id="selection" hidden class="stack">
+   <div class="between"><strong id="faction"></strong><button class="quiet" id="disconnect">Clear key</button></div>
+   <label>Recent wars<select id="war"></select></label>
+   <label class="check"><input id="details" type="checkbox">Include detailed hits and incoming attacks</label>
+   <small>Detailed mode reads the faction log in batches. Large wars can take a few minutes. Live wars require detailed mode for member totals.</small>
+   <button class="primary" id="load">Load report</button>
+  </div>
+  <div class="notice" role="status" id="progress" hidden></div>
+  <button id="cancel" hidden>Cancel request</button>
+ </div>
+</dialog>
+<dialog id="imports">
+ <div class="bar"><h2>Import war data</h2><button class="quiet icon" data-close aria-label="Close"><i data-icon="close"></i></button></div>
+ <div class="stack pad">
+  <p>Open an official Torn v2 rankedwarreport JSON file. Optionally include one or more v2 faction attacks JSON files from the same war.</p>
+  <label>Ranked war report<input type="file" id="report" accept=".json"></label>
+  <label>Attack pages (optional)<input type="file" id="attacks" accept=".json" multiple></label>
+  <small>Files stay on your device. Imported logs are marked as unverified because pages may be missing. Swap sides to switch your faction.</small>
+  <div id="importError" class="notice warning" role="alert" hidden></div>
+  <button id="read" class="primary">Open report</button>
+ </div>
+</dialog>
+<div role="status" id="toast" hidden></div>
+</body></html>

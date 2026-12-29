@@ -4,6 +4,16 @@
 
 This branch publishes the editor and public art library with GitHub Pages. Save project downloads the working file to your device. Open project loads it again. Files selected inside the editor stay on the device.
 
+## Faction tools
+
+[Announcement maker](https://iisatomi.github.io/torn-scripts/announcements/) · [War tools](https://iisatomi.github.io/torn-scripts/war-charts/)
+
+Use the announcement maker to arrange sections, TCT events, linked images, buttons and player signatures. The default example uses Westend [107444]. Torn serves player signatures and may cache them. The profile link remains available. Check status now uses a one-time public API key and does not put the result into the exported page. Drafts save in this browser. Save project downloads editable JSON. Paste Copy HTML into the Torn source view, or use Copy formatted in the visual editor. Review the result in Torn before posting.
+
+War tools starts with a labeled demo. Load from Torn finds your latest 100 ranked wars, including an active war if present. A public key can read completed reports. Detailed logs require Limited access to faction attacks and faction API permission. Keys are held in page memory and sent to api.torn.com by authorization header. Clear key ends the session. Refresh reloads the chosen report. Import JSON accepts a v2 rankedwarreport response and optional faction attacks pages. Imported data stays in your browser.
+
+Official totals come from ranked war reports. Logged wins count outgoing Attacked, Mugged and Hospitalized results during the war. Incoming events are attributed to the defender. The detailed view excludes outside hits and separates assists. Live respect and official war score are distinct metrics. Check partial-log warnings before using totals for rewards. The CSV export includes every filtered row. Chart exports are 1,600 pixels wide.
+
 ## Add to the library
 
 1. Use the gh-pages branch. Add public artwork under images/ or buttons/ in any subfolder. PNG, JPG, JPEG, GIF, AVIF and WebP are supported. Use descriptive filenames such as images/headers/aurora/war-recap.webp.

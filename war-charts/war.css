@@ -1,0 +1,23 @@
+main.frame{max-width:1390px}main>.stack{gap:19px}
+#summary{padding:14px 23px 22px;background:linear-gradient(115deg,#132c43,#0e1e30 64%)}
+#summaryTop{margin:0 0 11px;flex-wrap:wrap;gap:3px}#summaryTop .row{flex-wrap:wrap;gap:8px}#summaryTop button{padding:5px 8px;min-height:30px}#summaryTop .tag.demo{color:#ffdda5;background:#3b3026;border-color:#725231}
+.scoreboard{display:grid;grid-template-columns:1.15fr 1.6fr;gap:5%;align-items:center}
+.teams{display:grid;gap:3px}.teams>div{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:15px;color:#b5c8da;overflow-wrap:anywhere}.teams>div:first-child{color:white;font-size:19px}.teams b{flex:none;font-size:17px;letter-spacing:-.4px;font-variant-numeric:tabular-nums}.teams>div:first-child b{color:var(--ice);font-size:22px}
+.track{height:6px;border-radius:10px;overflow:hidden;background:#506883;margin-top:7px}#fill{height:100%;background:linear-gradient(90deg,#2c9ed5,#94e5ff)}
+#stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#stats div{border-left:1px solid #2e475c;padding-left:clamp(10px,2.4vw,36px)}#stats b{display:block;line-height:1.35;font-size:clamp(22px,2.3vw,33px);font-variant-numeric:tabular-nums;letter-spacing:-.8px}
+#stats small{font-size:12px}
+.builder{display:grid;grid-template-columns:minmax(300px,.45fr) minmax(0,1.1fr);gap:19px;align-items:start}
+#settings .bar{padding-block:13px}#swatches button,#accent{padding:0;min-height:26px;width:26px;height:26px;cursor:pointer;border:2px solid #102134;border-radius:50%;background:var(--color)}#swatches button[aria-pressed=true]{outline:2px solid var(--color);outline-offset:1px}#accent{border:1px solid var(--border);border-radius:5px;width:38px}
+.sheet{margin:16px;border-radius:10px;border:1px solid var(--border);overflow:hidden;background:#091a2b}
+#graphic h2 svg{color:var(--ice)}#chartNote{display:block;padding:0 17px 16px}
+#dataPanel .actions input,#dataPanel .actions select{font-size:13px;padding:9px 10px;width:auto;max-width:200px}
+.scroller{overflow:auto}table{border-collapse:collapse;min-width:100%;font-size:13px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+th,td{padding:12px 17px;border-bottom:1px solid #243c51}th{background:#10283b;font-weight:550;color:#a7c9e0;padding-block:6px}
+th:first-child,td:first-child{text-align:left}th button{padding:3px 0;min-height:29px;font-weight:550;color:inherit;font-size:12px;background:none;border:0}
+tr:hover td{background:#17344c}td:first-child{font-weight:600}td small{font-weight:400;color:#8fa9be;margin-left:6px}td a{text-decoration:none}td a:hover{text-decoration:underline}
+#rows tr:last-child td{border-bottom-color:var(--border)}#dataPanel .pad{padding-block:12px}
+#connection #progress{white-space:pre-line}#connection #key{font-family:monospace}
+@media(max-width:970px){.builder{grid-template-columns:285px minmax(0,1fr);gap:14px}#summary{padding:12px 16px 18px}.sheet{margin:10px}#graphic .actions button{font-size:12px;padding:8px}.scoreboard{gap:3%}#stats div{padding-left:14px}#dataPanel .actions{flex:1;justify-content:end}}
+@media(max-width:800px){.builder{grid-template-columns:1fr}.scoreboard{grid-template-columns:1fr;gap:18px}#stats div{padding-left:16px}#stats div:first-child{border:none;padding-left:0}#settings>.pad{grid-template-columns:1fr 1fr;align-items:end}#ranking,#detail{grid-column:1/-1;grid-template-columns:1fr 1fr}#timeline,#cumulativeBox,#definition,#needsDetails{grid-column:1/-1}#graphic h2{font-size:15px}#dataPanel .actions{flex:auto}#dataPanel .actions input{flex:1;max-width:none;min-width:130px}#dataPanel .actions select{flex:1;min-width:95px}#stats b{font-size:23px}#dataPanel td,#dataPanel th{padding-inline:12px}}
+@media(max-width:560px){#summaryTop .row{gap:6px}#summaryTop small{font-size:11px}.builder #settings>.pad{gap:12px}.sheet{margin:5px}#chartNote{padding:7px 12px 13px}#graphic .bar{padding-inline:10px}#graphic .bar h2 svg{display:none}#graphic .actions button{font-size:12px;padding:7px}#graphic .bar h2{font-size:14px}#settings>.pad>.between{grid-column:1/-1}#definition,#chartNote{font-size:12px}#summary{padding:12px 14px 16px}#stats small{font-size:11px}#stats b{font-size:20px}.teams>div:first-child{font-size:17px}#stats div{padding-left:10px}#settings .bar{padding-block:7px}main>.stack{gap:14px}#dataPanel .actions{justify-content:start;width:100%}#settings select,#settings input[type=text]{font-size:14px}#when{max-width:210px}#summaryTop button{padding-left:0}#graphic .actions svg{width:15px}.intro .actions button{padding-inline:9px}.intro .actions #demo{font-size:11px}}
