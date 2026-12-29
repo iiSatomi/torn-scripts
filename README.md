@@ -10,7 +10,7 @@ This branch publishes the editor and public art library with GitHub Pages. Save 
 2. Commit the files and wait for GitHub Pages to finish publishing.
 3. Choose Image library and select Refresh. Automatically discovered files appear under New uploads. Use Copy link for a direct URL and Add to canvas to place art onto an editable layer.
 
-The library reads the public GitHub file list without a token. The included images.json supplies titles, colors and dimensions for the original collection. A cached list and the bundled catalog keep the gallery available when GitHub limits requests. New artwork can be added without editing the catalog. Keep existing image paths in place to preserve published links.
+The library reads the public GitHub file list without a token. The included images.json supplies titles, colors and dimensions for the original collection. A cached list and the bundled catalog keep the gallery available when GitHub limits requests. New artwork can be added without editing the catalog. Keep existing image paths in place to preserve published links. The gallery hides 732 legacy recolors in a curated exclusion list in images/discovery.js; those files are intentionally retained so old posts and editor designs continue to work.
 
 ## Publishing updates
 
