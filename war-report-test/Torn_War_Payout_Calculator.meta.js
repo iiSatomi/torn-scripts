@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn War Payout Calculator
 // @namespace    isatomi.torn.war-payout-calculator
-// @version      1.9.1-beta.5
+// @version      1.9.1-beta.6
 // @updateURL    https://raw.githubusercontent.com/iiSatomi/torn-scripts/test/war-report/war-report-test/Torn_War_Payout_Calculator.meta.js
 // @downloadURL  https://raw.githubusercontent.com/iiSatomi/torn-scripts/test/war-report/war-report-test/Torn_War_Payout_Calculator.user.js
 // @description  Standalone Script Hub war payouts, saved reports, cache estimates and secure weighted raffles.
