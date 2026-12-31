@@ -20,9 +20,13 @@ const html='<html><body><aside id="sidebar"><a href="/messages.php">Mail</a><a h
     const url=new URL(o.url),part=url.pathname.split('/').pop();window.auditCalls.push({part,to:url.searchParams.get('to')});
     const war={id:500,start,end:window.auditPhase==='ended'?start+120:0,factions:[{id:10,name:'Synthetic faction'},{id:window.auditMismatch?30:20,name:'Synthetic enemy'}]};
     const actor=(id,faction)=>({id,name:'Synthetic '+id,faction:{id:faction}});
-    const attack=(id,ended,from,to)=>({id,started:ended-1,ended,attacker:actor(id,from),defender:actor(id+10,to),result:'Hospitalized',is_ranked_war:true});
+    const attack=(id,ended,from,to)=>({id,started:ended-1,ended,attacker:actor(id,from),defender:actor(id+10,to),result:'Hospitalized',is_ranked_war:true,is_interrupted:false,respect_gain:1});
     const attacks=[attack(1,start+40,10,20),attack(2,start+90,20,10)];if(window.auditPhase==='ended')attacks.push(attack(3,start+150,10,20));
-    const data=part==='basic'?{basic:{id:10}}:part==='rankedwars'?{rankedwars:[war]}:part==='attacks'?{attacks:attacks.filter(a=>a.ended<=Number(url.searchParams.get('to'))),_metadata:{links:{next:null,prev:null}}}:{rankedwarreport:{factions:[{id:10,rewards:{items:[{id:1,name:'Synthetic cache',quantity:3}]}}]}};
+    const data=part==='basic'?{basic:{id:10}}:part==='rankedwars'?{rankedwars:[war]}:part==='attacks'?{attacks:attacks.filter(a=>a.ended<=Number(url.searchParams.get('to'))),_metadata:{links:{next:null,prev:null}}}:{rankedwarreport:{
+     ...war,factions:[
+      {id:10,attacks:1,score:1,members:[{id:1,attacks:1,score:1},{id:12,attacks:0,score:0}],rewards:{items:[{id:1,name:'Synthetic cache',quantity:3}]}},
+      {id:20,attacks:1,score:1,members:[{id:2,attacks:1,score:1}]}
+     ]}};
     const timer=setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(data)}),5);return{abort:()=>clearTimeout(timer)};
    };
   },{base,start});
@@ -45,7 +49,7 @@ const html='<html><body><aside id="sidebar"><a href="/messages.php">Mail</a><a h
   if(process.argv.includes('--lock-errors')){
    await page.click('#twpc-tab-credits');await page.click('#twpc-credit-reviewed');await page.waitForFunction(()=>!document.getElementById('twpc-credit-lock').disabled);await page.click('#twpc-credit-lock');
    await new Promise(r=>setTimeout(r,100));
-   assert.match(await page.$eval('#twpc-credit-note',e=>e.textContent),/ended actual-profit payout/i,'live-war lock rejection remains visible');
+   assert.match(await page.$eval('#twpc-credit-note',e=>e.textContent),/ended war and valid actual-profit calculation/i,'live-war lock rejection remains visible');
    assert.equal(await page.$eval('#twpc-credit-next',e=>e.disabled),true);
    await page.click('#twpc-tab-calculator');
   }

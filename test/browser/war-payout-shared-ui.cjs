@@ -5,7 +5,11 @@ const root=path.resolve(__dirname,'../..');
 const source=fs.readFileSync(path.join(root,'Torn_War_Payout_Calculator.user.js'),'utf8');
 const hub=fs.readFileSync(path.join(root,'script-hub/dist/Torn_Script_Hub.user.js'),'utf8');
 const now=Math.floor(Date.now()/1000),actor=(id,faction,name)=>({id,name,faction:{id:faction}});
-const fixture={basic:{basic:{id:10}},rankedwars:{rankedwars:[{id:99,start:now-1000,end:now-500,factions:[{id:10,name:'Synthetic faction'},{id:20,name:'Synthetic enemy'}]}]},attacks:{attacks:[1,2].map(id=>({id,started:now-900,ended:now-890,attacker:actor(id,10,id===1?'Alpha':'Beta'),defender:actor(20,20,'Enemy'),result:'Hospitalized',is_ranked_war:true})),_metadata:{links:{next:null,prev:null}}},rankedwarreport:{rankedwarreport:{factions:[]}}};
+const fixture={basic:{basic:{id:10}},rankedwars:{rankedwars:[{id:99,start:now-1000,end:now-500,factions:[{id:10,name:'Synthetic faction'},{id:20,name:'Synthetic enemy'}]}]},attacks:{attacks:[1,2].map(id=>({id,started:now-900,ended:now-890,attacker:actor(id,10,id===1?'Alpha':'Beta'),defender:actor(20,20,'Enemy'),result:'Hospitalized',is_ranked_war:true,is_interrupted:false,respect_gain:1})),_metadata:{links:{next:null,prev:null}}},rankedwarreport:{rankedwarreport:{
+ id:99,start:now-1000,end:now-500,factions:[
+  {id:10,attacks:2,score:2,members:[1,2].map(id=>({id,attacks:1,score:1}))},
+  {id:20,attacks:0,score:0,members:[]}
+ ]}}};
 async function main(){
  const browser=await chromium.launch({executablePath:process.env.TORN_BROWSER||'C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe',headless:true});
  try{

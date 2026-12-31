@@ -20,8 +20,13 @@ const html='<html><body style="background:#252c33"><aside id="sidebar"><a href="
      // Stable scope across refresh and fresh mounts.
      war.start=1700000000;war.end=window.auditLive?0:1700001000;
      const actor=(id,faction)=>({id,name:id===1?'Alpha':'Beta',faction:{id:faction}});
-     const attacks=Array.from({length:window.auditHits},(_,i)=>({id:i+1,started:1700000010+i,ended:1700000020+i,attacker:actor(1,10),defender:actor(2,20),result:'Hospitalized',is_ranked_war:true}));
-     const data=part==='basic'?{basic:{id:window.auditFaction||10}}:part==='rankedwars'?{rankedwars:window.auditFaction===30||window.auditNoRecent?[]:[war]}:part==='attacks'?{attacks,_metadata:{links:{prev:null,next:null}}}:{rankedwarreport:{factions:[{id:10,rewards:{items:[{id:1,name:'Armor cache',quantity:3}]}}]}};
+     const hits=window.auditHits;
+     const attacks=Array.from({length:hits},(_,i)=>({id:i+1,started:1700000010+i,ended:1700000020+i,attacker:actor(1,10),defender:actor(2,20),result:'Hospitalized',is_ranked_war:true,is_interrupted:false,respect_gain:1}));
+     const data=part==='basic'?{basic:{id:window.auditFaction||10}}:part==='rankedwars'?{rankedwars:window.auditFaction===30||window.auditNoRecent?[]:[war]}:part==='attacks'?{attacks,_metadata:{links:{prev:null,next:null}}}:{rankedwarreport:{
+      ...war,factions:[
+       {id:10,attacks:hits,score:hits,members:[{id:1,attacks:hits,score:hits}],rewards:{items:[{id:1,name:'Armor cache',quantity:3}]}},
+       {id:20,attacks:0,score:0,members:[]}
+      ]}};
      const timer=setTimeout(()=>window.auditFail&&part==='attacks'?o.onerror():o.onload({status:200,responseText:JSON.stringify(data)}),5);return{abort:()=>clearTimeout(timer)};
     };
    },values);
@@ -61,7 +66,7 @@ const html='<html><body style="background:#252c33"><aside id="sidebar"><a href="
   await page.setViewportSize({width:1920,height:1080});await page.click('#twpc-settings-toggle');await page.type('#twpc-key','TESTTESTTESTTEST');await page.click('#twpc-use-key');await page.click('#twpc-tab-calculator');
   await page.evaluate(()=>{window.auditLive=true;});await page.click('#twpc-list-wars');await finished();await page.selectOption('#twpc-war','501');await finished();assert.equal(await calls(),1,'new live war scans instead of using an old completed war');assert.match(await page.$eval('#twpc-cache-state',e=>e.textContent),/live snapshot/i);
   await page.selectOption('#twpc-war','');await page.selectOption('#twpc-war','501');await finished();assert.equal(await calls(),1,'live snapshot selection reuses cached preview');
-  await page.click('#twpc-tab-credits');await page.click('#twpc-credit-reviewed');await page.waitForFunction(()=>!document.getElementById('twpc-credit-lock').disabled);await page.click('#twpc-credit-lock');await new Promise(r=>setTimeout(r,80));assert.match(await page.$eval('#twpc-credit-note',e=>e.textContent),/ended actual-profit payout/i);await page.click('#twpc-tab-calculator');
+  await page.click('#twpc-tab-credits');await page.click('#twpc-credit-reviewed');await page.waitForFunction(()=>!document.getElementById('twpc-credit-lock').disabled);await page.click('#twpc-credit-lock');await new Promise(r=>setTimeout(r,80));assert.match(await page.$eval('#twpc-credit-note',e=>e.textContent),/ended war and valid actual-profit calculation/i);await page.click('#twpc-tab-calculator');
   await page.evaluate(()=>{window.auditHits=4;});await page.click('#twpc-load');await finished();assert.equal(await calls(),2,'live Refresh scans fully');assert.match(await page.$eval('#twpc-war-counts',e=>e.textContent),/4 hits/);
   await page.evaluate(()=>{window.auditFail=true;});await page.click('#twpc-load');await finished();assert.equal(await page.$eval('#twpc-copy',e=>e.disabled),true);await page.selectOption('#twpc-war','');await page.selectOption('#twpc-war','501');await finished();assert.match(await page.$eval('#twpc-war-counts',e=>e.textContent),/4 hits/,'failed scan kept previous preview');
   await page.evaluate(()=>{window.auditFail=false;window.auditHoldCache=true;window.auditHits=5;});await page.click('#twpc-load');await page.waitForFunction(()=>window.auditCacheReadReady===true);await page.click('#twpc-collapse');await page.evaluate(()=>{window.auditHoldCache=false;window.auditReleaseCacheRead();});await new Promise(r=>setTimeout(r,100));

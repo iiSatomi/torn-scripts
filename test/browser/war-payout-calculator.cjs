@@ -9,7 +9,7 @@ const source = fs.readFileSync(file, 'utf8');
 const hub = fs.readFileSync(path.join(base, 'script-hub/dist/Torn_Script_Hub.user.js'), 'utf8');
 const now = Math.floor(Date.now() / 1000);
 const player = (id, faction, name = 'Player ' + id) => ({ id, name, faction: { id: faction } });
-const attack = (id, attacker, defender, result, extra = {}) => ({ id, started: now - 3000, ended: now - 2990, attacker, defender, result, is_ranked_war: true, ...extra });
+const attack = (id, attacker, defender, result, extra = {}) => ({ id, started: now - 3000, ended: now - 2990, attacker, defender, result, is_ranked_war: true, is_interrupted: false, respect_gain: result==='Lost'?0:1, ...extra });
 const fixtures = {
   basic: { basic: { id: 10, name: 'Test faction' } },
   wars: { rankedwars: [99,100].map(id=>({ id, start: now - 3600, end: now - 1800, factions: [{ id: 10, name: 'Test faction' }, { id: 20, name: 'Test opponent' }] })) },
@@ -23,7 +23,10 @@ const fixtures = {
     attack(7, null, player(2, 10, 'Beta'), 'Hospitalized'),
     attack(8, null, player(2, 10, 'Beta'), 'Hospitalized', { is_ranked_war: false }),
   ], _metadata: { links: { next: null, prev: null } } },
-  report: { rankedwarreport: { factions: [{ id: 10, rewards: { items: [{ id: 100, name: 'Test cache', quantity: 2 }] } }] } },
+  report: { rankedwarreport: { id: 99, start: now - 3600, end: now - 1800, factions: [
+    { id: 10, attacks: 2, score: 2, members: [1,2].map(id=>({ id, attacks: 1, score: 1 })), rewards: { items: [{ id: 100, name: 'Test cache', quantity: 2 }] } },
+    { id: 20, attacks: 2, score: 2, members: [{ id: 20, attacks: 2, score: 2 }] },
+  ] } },
 };
 const fixture = '<!doctype html><html><head></head><body style="margin:0;background:#191919;color:white;font-family:Arial"><aside id="sidebar" style="width:172px;margin:25px"><div class="status-icons"><div><a href="/messages.php">Mail</a></div><div><a href="/page.php?sid=events">Events</a></div><div><a href="/page.php?sid=awards">Awards</a></div></div></aside></body></html>';
 const shim = `
@@ -44,7 +47,7 @@ window.GM_xmlhttpRequest = options => {
       data.attacks={attacks:data.attacks.attacks.slice(3,5),_metadata:{links:{next:null,prev:'https://api.torn.com/v2/faction/attacks?from=${now - 3601}&to='+boundary+'&sort=desc&limit=100'}}};
     }else data.attacks._metadata.links.next='https://api.torn.com/v2/faction/attacks?from=${now - 3601}&to=${now - 1800}&sort=desc&limit=100';
   }
-  if(pathname.includes('/100/'))data.report.rankedwarreport.factions[0].rewards.items=[];
+  if(pathname.includes('/100/')){data.report.rankedwarreport.id=100;data.report.rankedwarreport.factions[0].rewards.items=[];}
   document.body.dataset.requests = String(Number(document.body.dataset.requests || 0) + 1);
   if(new URL(options.url).searchParams.has('key')) throw new Error('API keys must be sent in a private header');
   const failed=document.body.dataset.failNext==='true';delete document.body.dataset.failNext;
@@ -144,7 +147,7 @@ async function install(page, code, world, native = false) {
       const copied = await page.$eval('body', el => el.dataset.copied);
       assert.ok(copied.includes('Alpha') && copied.includes('Beta'));
       assert.ok(!copied.includes('TESTTESTTESTTEST'));
-      assert.ok(copied.includes('completeness unverified')&&copied.includes('coverageStatus,unverified'),'exports identify incomplete retention evidence as a draft');
+      assert.ok(copied.includes('completeness unverified')&&copied.includes('coverageStatus,unverified')&&copied.includes('lossVerification,matched')&&copied.includes('countVerification,matched'),'exports identify incomplete retention evidence as a draft');
       await set('twpc-profit', '-1');
       assert.equal(await page.$eval('#twpc-copy', el => el.disabled), true);
       await set('twpc-profit', '100000000');

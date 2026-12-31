@@ -4,7 +4,7 @@ const {WarPayoutAPI}=require('../lib/war-payout-api.cjs');
 const scope={warId:51,factionId:12,opponentId:88,start:100,end:200};
 const links={next:null,prev:null};
 const party=(id,f)=>({id,name:'Synthetic '+id,faction:{id:f}});
-const hit=(id,ended,ranked=true)=>({id,started:ended-3,ended,result:'Attacked',attacker:party(1,12),defender:party(2,88),is_ranked_war:ranked,chain:id,respect_gain:2});
+const hit=(id,ended,ranked=true)=>({id,started:ended-3,ended,result:'Attacked',attacker:party(1,12),defender:party(2,88),is_ranked_war:ranked,is_interrupted:false,chain:id,respect_gain:2});
 function setup(id=12,valid=true) {
  const calls=[];
  const api=WarPayoutAPI.createClient({delayMs:0,request:async(path,params)=>{
@@ -22,7 +22,7 @@ test('report adds isolated bounded boundary rows, chains and trusted reports but
  const {api,calls}=setup();const baseline=await api.loadWar(scope);
  const r=await api.loadWarEvidence(scope);
  a.deepEqual(r.attacks.map(x=>x.id),[4,5]);a.deepEqual(r.chains.map(x=>x.id),[24]);a.deepEqual(r.reports.map(x=>x.id),[24]);
- a.equal(baseline.totals.hits,1);a.deepEqual(await api.loadWar(scope),baseline);
+ a.equal(baseline.totals.hits,0);a.deepEqual(await api.loadWar(scope),baseline);
  a.equal(calls.find(x=>x.params.to===205).params.from,195);
 });
 test('faction key mismatch stops before private attack scan; foreign chain evidence is not attached',async()=>{

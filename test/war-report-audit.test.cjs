@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {classifyWarHits}=require('../lib/war-report-audit.cjs');
 const p=(id,fid)=>({id,name:'Member '+id,faction:{id:fid}});
 const hit=(id,extra={})=>({id,started:130,ended:135,attacker:p(4,1),defender:p(5,2),
-  result:'Attacked',chain:null,is_ranked_war:true,respect_gain:4,...extra});
+  result:'Attacked',chain:null,is_interrupted:false,is_ranked_war:true,respect_gain:4,...extra});
 const scope={start:100,end:200,factionId:1,opponentId:2,stopAt:150,chainGoal:1000,chains:[{id:70,start:101,end:180,length:1010}]};
 const run=(rows,x={})=>classifyWarHits(rows,{...scope,...x});
 test('different opponent/goal/stop dimensions can apply to the same unique confirmed hit',()=>{

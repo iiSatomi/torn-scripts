@@ -84,3 +84,33 @@ test('becoming inactive during a delayed read pauses a cache write and retains t
  const changed=report();changed.rows[0].hits=3;changed.totals.hits=3;changed.scanned=8;hold=true;const pending=cache.put(war,changed);await waiting;active=false;release();
  await assert.rejects(pending,/inactive|paused/i);assert.equal(JSON.parse(data.get('twpc-war-cache-v1')).records[0].totals.hits,2);
 });
+test('legacy hit-only checks remain readable for estimates and cannot verify loss tickets',async()=>{
+ const {env}=storage(),cache=C.createCache(env);
+ const before={...report(),countPolicy:'ranked-v2',countVerification:'matched'};
+ await cache.put(war,before);
+ const saved=cache.get(war);
+ assert.equal(saved.totals.hits,2);assert.equal(C.verified(saved),false);assert.match(C.verificationNote(saved),/refresh/i);
+ for(const lossVerification of ['unavailable','mismatch','unknown']){
+   await cache.put(war,{...before,lossVerification});
+   assert.equal(C.verified(cache.get(war)),false);
+ }
+ await cache.put(war,{...before,lossVerification:'matched',countVerification:'mismatch'});
+ assert.equal(C.verified(cache.get(war)),false);
+});
+test('only ended two-sided verification survives cache reload as draw-ready',async()=>{
+ const {env,data}=storage(),cache=C.createCache(env);
+ const status={countPolicy:'ranked-v2',countVerification:'matched',lossVerification:'matched'};
+ const live={...war,end:0};
+ await cache.put(live,{...report(live),...status,pendingLosses:2});
+ const provisional=cache.get(live);
+ assert.equal(C.verified(provisional),false);assert.equal(provisional.pendingLosses,2);
+ assert.match(C.verificationNote(provisional),/2 possible losses/);
+ await cache.put(war,{...report(),...status,recoveredLosses:1,incident:{defender:99}});
+ const next=C.createCache(env);await next.load();const final=next.get(war);
+ assert.ok(C.verified(final));assert.equal(final.recoveredLosses,1);assert.match(C.verificationNote(final),/1 recovered loss/);
+ assert.doesNotMatch(data.get('twpc-war-cache-v1'),/defender|incident/);
+ for(const bad of [{recoveredLosses:2},{recoveredLosses:-1},{pendingLosses:1},{pendingLosses:0.5},{recoveredLosses:1,lossVerification:'mismatch'}]){
+   await assert.rejects(cache.put(war,{...report(),...status,...bad}));
+ }
+ assert.equal(cache.get(war).recoveredLosses,1);
+});

@@ -22,9 +22,25 @@ Zero-ticket members are always excluded. Enter the number of unique winners;
 it must not exceed eligible members. **Entrants and first-pick odds** shows each
 entrant's tickets and chance on the first pick. Later picks use smaller pools.
 
-Live wars show an odds preview. Draws require completed-war counts, an active
-foreground panel, secure randomness, durable storage and cross-tab storage
-locking. API-log completeness remains unverified, including for saved wars.
+### Verified ranked war counts
+
+Refresh counts after upgrading and again after a live war ends. Live wars
+show provisional odds. Only confirmed enemy wins earn loss tickets. Failed
+outgoing attacks and successful defenses are separate from losses. Ordinary
+ranked wins must earn positive respect and be uninterrupted. A hidden
+attacker can still count when the ranked defender belongs to the home faction.
+
+For completed wars the calculator checks our per-player hit counts and respect
+against Torn's final report. It checks incoming wins against the enemy's
+total attacks and exact combined member respect. Ranked enemy Arrested and
+Special results only count when the full set of qualifying records closes
+both gaps. An unresolved discrepancy keeps the war in preview. Refresh with
+a key that can access basic, rankedwars, attacks and rankedwarreport.
+
+A new draw needs both totals verified, an active foreground panel, secure
+randomness, durable storage and cross-tab locking. Previous draws and locked
+credits retain their original values. Verification covers scoring wins and
+losses. Other activity such as assists still depends on available logs.
 
 ## Random selection
 
