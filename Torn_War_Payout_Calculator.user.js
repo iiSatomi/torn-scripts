@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn War Payout Calculator
 // @namespace    isatomi.torn.war-payout-calculator
-// @version      1.9.0
+// @version      1.9.1
 // @updateURL    https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_War_Payout_Calculator.meta.js
 // @downloadURL  https://raw.githubusercontent.com/iiSatomi/torn-scripts/main/Torn_War_Payout_Calculator.user.js
 // @description  Standalone Script Hub war payouts, saved reports, cache estimates and secure weighted raffles.
@@ -32,7 +32,7 @@
 (function () {
 'use strict';
 if (window.top !== window.self) return;
-const WAR_PAYOUT_RELEASE_VERSION = "1.9.0";
+const WAR_PAYOUT_RELEASE_VERSION = "1.9.1";
 // Public appearance data only. These functions are bundled into userscripts.
 function normalizeScriptUiTheme(raw) {
   const record=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:{};
@@ -1638,11 +1638,27 @@ function registerTornScriptMenu(doc, win, metadata, callbacks, features = {}) {
 // Pure, job-local calculations; no credentials, storage, network or raw attack archive.
 const WarPayoutDomain = (() => {
   const fields = ['hits', 'losses', 'assists', 'stalemates', 'defends'];
-  const wins = new Set(['Attacked', 'Mugged', 'Hospitalized', 'Arrested', 'Looted', 'Special']);
+  const wins = new Set(['Attacked', 'Mugged', 'Hospitalized']);
   // Public schema 6.13.8 lists Bounty but does not establish a faction-war win.
   // Keep it explicitly nonpaying until its semantics are documented.
-  const known = new Set([...wins, 'Lost', 'Assist', 'Stalemate', 'Escape', 'Timeout', 'None', 'Interrupted', 'Bounty']);
+  const known = new Set([...wins, 'Lost', 'Assist', 'Stalemate', 'Escape', 'Timeout', 'None', 'Interrupted', 'Bounty', 'Arrested', 'Looted', 'Special']);
   const max = BigInt(Number.MAX_SAFE_INTEGER);
+  const boundaryProof=Symbol('reconciled ranked-war boundary');
+  const confirmBoundary=attack=>({...attack,[boundaryProof]:true});
+  const isConfirmedBoundary=attack=>attack?.[boundaryProof]===true;
+  // Only the report reader can mark a scoring exception. No serialized
+  // field from Torn, a prior cache or a transfer can supply this symbol.
+  const lossProof=Symbol('reconciled incoming win');
+  const confirmLoss=a=>({...a,[lossProof]:true});
+  const outcome=a=>wins.has(a.result);
+  const unusual=a=>a.result==='Special'||a.result==='Arrested';
+  function scoring(a,scope){
+    return a.is_ranked_war===true&&a.is_interrupted===false&&Number.isFinite(a.respect_gain)&&a.respect_gain>0&&
+      Number.isSafeInteger(a.started)&&a.started>=scope.start&&a.started<=scope.end&&a.started<=a.ended;
+  }
+  function incoming(a,scope){
+    return a.defender?.faction?.id===scope.factionId&&(a.attacker===null||a.attacker?.faction?.id===scope.opponentId);
+  }
   const emptyCounts = () => Object.fromEntries(fields.map(key => [key, 0]));
   function integer(value, label, positive = false) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < (positive ? 1 : 0)) {
@@ -1714,7 +1730,12 @@ const WarPayoutDomain = (() => {
         if (seen.has(id)) continue;
         const ended = integer(attack.ended, 'Attack completion timestamp');
         seen.add(id);
-        if (ended < scope.start || ended > scope.end) { reject(); continue; }
+        // A winning attack may finish a few seconds after Torn records the war end.
+        // The API layer only includes these bounded rows after final-report reconciliation.
+        const late=isConfirmedBoundary(attack)&&ended>scope.end&&ended<=scope.end+5&&Number.isSafeInteger(attack.started)&&attack.started>=scope.start&&attack.started<=scope.end&&wins.has(attack.result)&&attack.is_ranked_war===true;
+        const confirmed=attack[lossProof]===true&&incoming(attack,scope)&&scoring(attack,scope)&&
+          (outcome(attack)||unusual(attack))&&ended<=scope.end+180;
+        if (ended < scope.start || (ended > scope.end&&!late&&!confirmed)) { reject(); continue; }
         const attackerFaction = attack.attacker?.faction?.id;
         const defenderFaction = attack.defender?.faction?.id;
         const offensive = attackerFaction === scope.factionId && defenderFaction === scope.opponentId;
@@ -1725,12 +1746,16 @@ const WarPayoutDomain = (() => {
           continue;
         }
         if (!known.has(attack.result)) { reject('unknown'); continue; }
+        // A matched opponent alone is not enough: require Torn's explicit ranked-war flag.
+        if (attack.is_ranked_war!==true) { reject(); continue; }
+        // Scoring win/loss only: zero-respect/raced/unfinished attacks earn no hit pay.
+        if (outcome(attack) && !scoring(attack,scope)) { reject(); continue; }
         let category;
         if (offensive) {
           if (wins.has(attack.result)) category = 'hits';
           else if (attack.result === 'Assist') category = 'assists';
           else if (attack.result === 'Stalemate') category = 'stalemates';
-        } else if (wins.has(attack.result)) category = 'losses';
+        } else if (outcome(attack)||confirmed) category = 'losses';
         else if (attack.result === 'Lost') category = 'defends';
         if (category) credit(offensive ? attack.attacker : attack.defender, category);
         else reject();
@@ -1829,7 +1854,7 @@ const WarPayoutDomain = (() => {
     for (const row of result.rows) line(columns.map(key => row[key]));
     return lines.join('\r\n');
   }
-  return {aggregate, createAggregator, calculate, estimate, csv};
+  return {aggregate, createAggregator, calculate, estimate, csv, confirmBoundary, isConfirmedBoundary, confirmLoss, outcome, unusual, scoring, incoming};
 })();
 
 'use strict';
@@ -1859,12 +1884,12 @@ const WarPayoutAPI = (() => {
       if (signal?.aborted) abort();
     });
   }
-  function cursor(link,scope,upper) {
+  function cursor(link,scope,upper,limit,filter) {
     let url;
     try {url=new URL(link);} catch {fail('Invalid pagination link.');}
     if (url.origin !== 'https://api.torn.com' || url.pathname !== '/v2/faction/attacks' ||
         url.username || url.password || url.hash) fail('Invalid pagination link.');
-    const approved=new Set(['from','to','sort','limit','key','comment','timestamp']);
+    const approved=new Set(['from','to','sort','limit','key','comment','timestamp','filters','sortby']);
     const seen=new Set();
     for (const [key] of url.searchParams) {
       if (!approved.has(key) || seen.has(key)) fail('Invalid pagination parameters.');
@@ -1881,12 +1906,51 @@ const WarPayoutAPI = (() => {
     // leave this parser. Restore all filters from the original selected scope.
     if (url.searchParams.has('from') && integerParam('from') !== scope.start-1) fail('Changed pagination lower bound.');
     if (url.searchParams.has('sort') && url.searchParams.get('sort').toUpperCase() !== 'DESC') fail('Changed pagination sort.');
-    if (url.searchParams.has('limit') && integerParam('limit') !== 100) fail('Changed pagination page limit.');
+    if (url.searchParams.has('limit') && integerParam('limit') !== limit) fail('Changed pagination page limit.');
+    if (url.searchParams.has('filters') && url.searchParams.get('filters')!==filter) fail('Changed pagination direction.');
+    if (url.searchParams.has('sortby') && url.searchParams.get('sortby')!=='timestamp') fail('Changed pagination order.');
     const to=integerParam('to');
     if (to >= upper || to < scope.start-1) fail('Stalled or out-of-range pagination.');
-    return {from:scope.start-1,to,sort:'DESC',limit:100};
+    return to;
   }
-  function createClient({request,delayMs=700,maxPages=250}={}) {
+  const D=WarPayoutDomain,scale=1000000000n;
+  function exact(value){
+    if(!Number.isFinite(value)||value<0||!/^(?:0|[1-9]\d{0,15})(?:\.\d{1,9})?$/.test(String(value)))return null;
+    const [units,fraction='']=String(value).split('.');
+    return BigInt(units)*scale+BigInt(fraction.padEnd(9,'0'));
+  }
+  function signature(a){
+    return JSON.stringify([a.started,a.ended,a.attacker?.id,a.attacker?.faction?.id,a.attacker?.name,
+      a.defender.id,a.defender.faction?.id,a.defender.name,a.result,a.is_ranked_war,a.is_interrupted,
+      a.respect_gain, a.chain===undefined?'missing':a.chain]);
+  }
+  function opposition(side){
+    if(side?.attacks===0&&side.score===0&&side.members===undefined)return {hits:0,units:0n};
+    if(!whole(side?.attacks)||!whole(side.score)||!Array.isArray(side.members)||side.members.length>1000)return null;
+    let hits=0,units=0n;
+    const ids=new Set();
+    for(const m of side.members){
+      const amount=exact(m?.score);
+      if(!whole(m?.id,true)||ids.has(m.id)||!whole(m.attacks)||amount===null)return null;
+      ids.add(m.id);hits+=m.attacks;units+=amount;
+    }
+    const delta=units-BigInt(side.score)*scale;
+    return hits===side.attacks&&delta>-scale&&delta<scale?{hits,units}:null;
+  }
+  function inspectPage(data,p){
+    const rows=data?.attacks,links=data?._metadata?.links;
+    if(!Array.isArray(rows)||rows.length>p.limit||!links||typeof links!=='object'||Array.isArray(links)||
+      !['prev','next'].every(k=>Object.hasOwn(links,k)&&(links[k]===null||typeof links[k]==='string'&&links[k].length>0&&links[k].length<=4096)))
+      fail('Invalid attack page response data.');
+    for(const a of rows){
+      if(!whole(a?.id,true)||!whole(a.started,true)||!whole(a.ended,true)||a.started>a.ended||typeof a.result!=='string'||
+        typeof a.is_ranked_war!=='boolean'||typeof a.is_interrupted!=='boolean'||!Number.isFinite(a.respect_gain)||
+        (a.attacker!==null&&!player(a.attacker))||!player(a.defender))fail('Invalid attack response data.');
+      if(a.ended<p.from||a.ended>p.to)fail('Out-of-range attack in pagination.');
+    }
+    return {rows,prev:links.prev};
+  }
+  function createClient({request,delayMs=700,maxPages=250,incomingTo}={}) {
     if (typeof request !== 'function') fail('A private API transport is required.');
     if (!whole(delayMs) || delayMs > 60000) fail('Invalid request pacing.');
     if (!whole(maxPages,true) || maxPages > 250) fail('Page limit must be between 1 and 250.');
@@ -1927,22 +1991,60 @@ const WarPayoutAPI = (() => {
       });
       return {factionId,wars};
     }
-    async function rewardCaches(scope,signal) {
+    // Official completed-war report: narrow, validated facts only. No raw API data is persisted.
+    async function rankedFacts(scope,signal) {
+      const fallback={caches:[],official:null};
       try {
         const data=await fetch(`/faction/${scope.warId}/rankedwarreport`,{},signal);
-        const factions=data.rankedwarreport?.factions;
-        if (!Array.isArray(factions)) return [];
-        const items=factions.find(faction=>faction?.id === scope.factionId)?.rewards?.items;
-        if (!Array.isArray(items)) return [];
-        if (items.length > 100 || items.some(item=>!item || !whole(item.id,true) ||
-          !whole(item.quantity) || typeof item.name !== 'string')) return [];
-        return items.map(({id,name,quantity})=>({id,name,quantity,price:0}));
+        const raw=data.rankedwarreport,factions=raw?.factions;
+        if (!Array.isArray(factions)) return fallback;
+        const own=factions.find(f=>f?.id===scope.factionId), items=own?.rewards?.items;
+        const caches=Array.isArray(items)&&items.length<=100&&items.every(item=>item&&whole(item.id,true)&&whole(item.quantity)&&typeof item.name==='string')?
+          items.map(({id,name,quantity})=>({id,name,quantity,price:0})):[];
+        if(raw.id!==scope.warId||raw.start!==scope.start||raw.end!==scope.end||factions.length!==2||
+          !own||!factions.some(f=>f?.id===scope.opponentId)||!whole(own.attacks)||!whole(own.score)||
+          !Array.isArray(own.members)||!own.members.length||own.members.length>1000)return {caches,official:null};
+        const members=[],ids=new Set();
+        for(const m of own.members){
+          if(!whole(m?.id,true)||ids.has(m.id)||!whole(m.attacks)||typeof m.score!=='number'||!Number.isFinite(m.score)||m.score<0)return {caches,official:null};
+          ids.add(m.id);members.push({id:m.id,attacks:m.attacks,score:m.score});
+        }
+        if(members.reduce((sum,m)=>sum+m.attacks,0)!==own.attacks)return {caches,official:null};
+        const t=raw.template;
+        const neutral=new Set(['Day War','50% Reduced score requirement','50% Reduced Score Requirement']);
+        const standard=raw.forfeit===false&&!!t&&(t.mode===null||t.mode==='Tug of War')&&Array.isArray(t.rules)&&t.rules.every(rule=>neutral.has(rule));
+        return {caches,rival:opposition(factions.find(f=>f.id===scope.opponentId)),official:{scope:{...scope},mode:standard?'standard':'unsupported',faction:{id:own.id,attacks:own.attacks,score:own.score,members}}};
       } catch (error) {
         if (signal?.aborted || error?.name === 'AbortError') throw abortError();
-        // Rewards are an optional convenience; zero prices remain explicit
-        // manual assumptions. Primary attack failures never enter this path.
-        return [];
+        return fallback;
       }
+    }
+    function matchesReport(attacks,scope,official,exactScore=false) {
+      if(!official)return false;
+      const rows=WarPayoutDomain.aggregate(attacks,scope);
+      const reported=new Map(official.faction.members.map(m=>[m.id,m]));
+      const actual=new Map(rows.rows.map(m=>[m.id,m.hits]));
+      if(rows.totals.hits!==official.faction.attacks||[...reported].some(([id,m])=>(actual.get(id)||0)!==m.attacks)||
+          [...actual].some(([id,hits])=>hits>0&&!reported.has(id)))return false;
+      if(!exactScore)return true;
+      // Boundary proof needs both independent per-member counts AND decimal scores.
+      const sums=new Map(),seen=new Map();
+      const cents=exact;
+      for(const a of attacks){
+        const signature=JSON.stringify([a.started,a.ended,a.attacker?.id,a.attacker?.faction?.id,a.defender?.id,a.defender?.faction?.id,a.result,a.is_ranked_war,a.is_interrupted,a.respect_gain]);
+        if(seen.has(a.id)){if(seen.get(a.id)!==signature)return false;continue;}seen.set(a.id,signature);
+        if(a.attacker?.faction?.id!==scope.factionId||a.defender?.faction?.id!==scope.opponentId||a.is_ranked_war!==true||
+           !D.outcome(a)||!D.scoring(a,scope)||a.ended<scope.start||
+           (a.ended>scope.end&&!WarPayoutDomain.isConfirmedBoundary(a)))continue;
+        const score=cents(a.respect_gain);if(score===null)return false;
+        sums.set(a.attacker.id,(sums.get(a.attacker.id)||0n)+score);
+      }
+      if(![...reported].every(([id,m])=>cents(m.score)!==null&&cents(m.score)===(sums.get(id)||0n)))return false;
+      const actualScore=[...sums.values()].reduce((sum,value)=>sum+value,0n);
+      const displayed=cents(official.faction.score);if(displayed===null)return false;
+      const difference=actualScore>displayed?actualScore-displayed:displayed-actualScore;
+      // Detailed member scores may contain decimals even though faction score is an integer.
+      return difference<1000000000n;
     }
     async function loadWar(war,signal,onProgress,evidence) {
       checkAbort(signal);
@@ -1952,53 +2054,146 @@ const WarPayoutAPI = (() => {
       const scope={warId:war.warId,factionId:war.factionId,opponentId:war.opponentId,start:war.start,
         end:live ? Math.floor(Date.now()/1000) : war.end};
       if (scope.end < scope.start) fail('Invalid selected war window.');
-      const aggregator=WarPayoutDomain.createAggregator(scope), seenIds=new Set(), seenCursors=new Set();
-      let params={from:scope.start-1,to:scope.end,sort:'DESC',limit:100}, pages=0;
-      while (true) {
-        const data=await fetch('/faction/attacks',params,signal);
-        const attacks=data.attacks, links=data._metadata?.links;
-        if (!Array.isArray(attacks) || attacks.length > 100 || !links || typeof links !== 'object' ||
-            Array.isArray(links) || ['next','prev'].some(key=>!Object.prototype.hasOwnProperty.call(links,key)||
-              (links[key]!==null&&typeof links[key]!=='string'))) fail('Invalid attack page response data.');
-        // Torn's live DESC response uses prev to move to older attacks. next
-        // points back toward newer records and must never terminate/drive this scan.
-        const older=links.prev;
-        let fresh=0;
-        for (const attack of attacks) {
-          if (!whole(attack?.id,true) || !whole(attack.ended) || typeof attack.result !== 'string' ||
-              (attack.attacker !== null && !player(attack.attacker)) || !player(attack.defender)) fail('Invalid attack response data.');
-          if (!seenIds.has(attack.id)) {seenIds.add(attack.id);fresh++;}
+      if(!live&&scope.end>Math.floor(Date.now()/1000))fail('The selected war has not finished.');
+      const primary=new Map(),known=new Map();
+      let pages=0,retried=false;
+      function unique(rows,into){
+        const before=into.size;
+        for(const a of rows){
+          const sig=signature(a);
+          if(known.has(a.id)&&known.get(a.id)!==sig)fail('Conflicting duplicate attack in pagination. Refresh the report.');
+          known.set(a.id,sig);
+          if(!into.has(a.id))into.set(a.id,a);
         }
-        if ((pages > 0 && attacks.length > 0 && fresh === 0) || (older !== null && fresh === 0)) fail('Stalled pagination data.');
-        try {aggregator.add(attacks);} catch {fail('Invalid attack response data.');}
-        if (evidence) evidence.push(...attacks);
-        pages++;
-        if (typeof onProgress === 'function') {
-          try {onProgress({pages});} catch {fail('Loading progress failed.');}
-        }
-        checkAbort(signal);
-        if (older === null) break;
-        const nextParams=cursor(older,scope,params.to);
-        if (seenCursors.has(nextParams.to)) fail('Repeated pagination cursor.');
-        seenCursors.add(nextParams.to);
-        if (pages >= maxPages) fail('Attack page limit reached. Select a smaller or more recent war.');
-        params=nextParams;
+        return into.size-before;
       }
-      if (seenIds.size === 0) fail('No attack logs are available for this war. Use expected counts for a planning estimate.');
-      const caches=live || evidence ? [] : await rewardCaches(scope,signal);
+      async function scan(into,to,filter){
+        let oldest;
+        for(;;){
+          const params={from:scope.start-1,to,sort:'DESC',limit:100,...(filter?{filters:filter}:{})};
+          const get=async()=>{
+            if(pages>=maxPages)fail('Attack page limit reached. Select a smaller or more recent war.');
+            pages++;
+            const response=inspectPage(await fetch('/faction/attacks',params,signal),params);
+            if(typeof onProgress==='function'){
+              try{onProgress({pages});}catch{fail('Loading progress failed.');}
+            }
+            checkAbort(signal);
+            return response;
+          };
+          let {rows,prev}=await get();
+          if(!rows.length&&prev!==null&&!retried){
+            // Keep the time window intact. Never move past an empty continuation.
+            cursor(prev,scope,to,params.limit,filter);
+            retried=true;params.limit=97;
+            ({rows,prev}=await get());
+          }
+          const fresh=unique(rows,into);
+          if(!fresh){
+            const lastSecond=oldest===to&&rows.length<params.limit&&rows.every(a=>a.ended===to);
+            if(prev!==null||rows.length&&!lastSecond)fail('Stalled pagination data.');
+          }
+          if(prev===null)break;
+          oldest=Math.min(...rows.map(a=>a.ended));
+          to=cursor(prev,scope,to,params.limit,filter);
+        }
+      }
+      await scan(primary,scope.end);
+      if(!primary.size)fail('No attack logs are available for this war. Use expected counts for a planning estimate.');
+      const facts=live?{caches:[],official:null}:await rankedFacts(scope,signal);
+      const {official,rival}=facts;
+      const outgoing=a=>a.attacker?.faction?.id===scope.factionId&&a.defender.faction?.id===scope.opponentId&&D.outcome(a)&&D.scoring(a,scope);
+      const incoming=a=>D.incoming(a,scope)&&D.scoring(a,scope)&&a.ended<=scope.end+180;
+      const original=[...primary.values()];
+      const credited=new Map(original.filter(a=>incoming(a)&&D.outcome(a)).map(a=>[a.id,a]));
+      let candidates=original.filter(a=>incoming(a)&&D.unusual(a));
+      let countVerification=official?(matchesReport(original,scope,official,true)?'matched':'mismatch'):'unavailable';
+      let boundaryCount=0,recoveredLosses=0,lossVerification=rival?'mismatch':'unavailable';
+      const additional=new Map();
+      if(!live&&official&&(countVerification==='mismatch'||rival&&credited.size<rival.hits)){
+        const p={from:scope.end,to:scope.end+5,sort:'DESC',limit:100};
+        // Only a bounded, complete page can corroborate a late finish.
+        // A transport failure leaves the main log as an unverified preview.
+        let response;
+        try{response=await fetch('/faction/attacks',p,signal);}catch(e){if(e?.name==='AbortError')throw e;checkAbort(signal);}
+        if(response){
+          const {rows,prev}=inspectPage(response,p);
+          if(rows.length===p.limit||prev!==null)fail('Incomplete closing seconds. Refresh the report.');
+          const window=new Map();
+          unique(rows,window);
+          for(const a of window.values())if(!primary.has(a.id)&&a.ended>scope.end)additional.set(a.id,a);
+          const late=[...additional.values()].filter(outgoing).map(D.confirmBoundary);
+          if(late.length){
+            if(matchesReport([...original,...late],scope,official,true)){
+              for(const a of late)primary.set(a.id,a);
+              boundaryCount=late.length;countVerification='matched';
+            }else countVerification='mismatch';
+          }
+          candidates.push(...[...additional.values()].filter(a=>incoming(a)&&(D.outcome(a)||D.unusual(a))));
+        }
+      }
+      // A loss belongs to the home defender. Do not infer defenders from a
+      // numerical gap or pick a subset of ambiguous results that happens to fit.
+      const fits=extra=>{
+        if(!rival||credited.size+extra.length!==rival.hits)return false;
+        let sum=0n;
+        for(const a of [...credited.values(),...extra]){
+          const gain=exact(a.respect_gain);
+          if(gain===null)return false;
+          sum+=gain;
+        }
+        return sum===rival.units;
+      };
+      // The closing sample can contain ordinary scoring wins. Reconcile
+      // those first, before judging an ambiguous Special or Arrested result.
+      const ordinaryLate=candidates.filter(D.outcome);
+      if(rival&&fits([]))lossVerification='matched';
+      else if(rival&&credited.size<rival.hits){
+        if(ordinaryLate.length&&fits(ordinaryLate))candidates=ordinaryLate;
+        if(!fits(candidates)&&pages<maxPages){
+          const second=new Map();
+          // Closed replays pin the first request to the captured ceiling
+          // even if the clock ticked while the original scan completed.
+          const ceiling=Math.min(scope.end+180,Math.floor(Date.now()/1000));
+          if(incomingTo!==undefined&&(!whole(incomingTo,true)||incomingTo<scope.end||incomingTo>ceiling))
+            fail('Invalid incoming replay window.');
+          await scan(second,incomingTo??ceiling,'incoming');
+          const extra=[...second.values()].filter(a=>!credited.has(a.id)&&incoming(a)&&(D.outcome(a)||D.unusual(a)));
+          if([...credited.keys()].every(id=>second.has(id))&&candidates.every(a=>second.has(a.id)))candidates=extra;
+        }
+        if(fits(candidates)){
+          for(const a of candidates)primary.set(a.id,D.confirmLoss(a));
+          recoveredLosses=candidates.length;lossVerification='matched';
+        }
+      }
+      const base=[...primary.values()],summary=D.aggregate(base,scope);
+      if(lossVerification==='matched'&&summary.totals.losses!==rival.hits)fail('Loss evidence does not match the member rows.');
+      const pendingLosses=lossVerification==='matched'?0:candidates.length;
+      if(evidence)evidence.push(...base);
+      const caches=evidence?[]:facts.caches;
       checkAbort(signal);
-      return {scope,...aggregator.snapshot(),pages,scanned:seenIds.size,live,coverageStatus:'unverified',
+      return {scope,...summary,pages,scanned:primary.size,live,coverageStatus:'unverified',
         coverage:live ? 'Available attack-log draft — completeness unverified; provisional counts so far' :
-          'Available attack-log draft — completeness unverified',caches};
+          'Available attack-log draft — completeness unverified',caches,countPolicy:'ranked-v2',countVerification,boundaryCount,
+        lossVerification,recoveredLosses,pendingLosses,official};
     }
     async function loadWarEvidence(war,signal,onProgress) {
       checkAbort(signal);
       // Never fetch a saved war with an unrelated faction key.
-      const basic=await fetch('/faction/basic',{},signal);
-      if (!whole(war?.factionId,true) || basic.basic?.id !== war.factionId) fail('Use a key from the selected war\u2019s faction.');
+      if(war?.end===0){
+        const latest=await listWars(signal);
+        if(!whole(war?.factionId,true)||latest.factionId!==war.factionId)fail('Use a key from the selected war\u2019s faction.');
+        const refreshed=latest.wars.find(w=>w.warId===war.warId);
+        if(!refreshed||refreshed.factionId!==war.factionId||refreshed.opponentId!==war.opponentId||refreshed.start!==war.start)fail('Selected war details changed. Sync wars and select it again.');
+        war=refreshed;
+      }else{
+        const basic=await fetch('/faction/basic',{},signal);
+        if(!whole(war?.factionId,true)||basic.basic?.id!==war.factionId)fail('Use a key from the selected war\u2019s faction.');
+      }
       const attacks=[];
       const draft=await loadWar(war,signal,onProgress,attacks);
       const {scope,live}=draft, chains=[], reports=[], issues=[];
+      const baseAttackCount=attacks.length;
       const wiggle=5;
       if (!live) {
         try {
@@ -2006,7 +2201,7 @@ const WarPayoutAPI = (() => {
             from:Math.max(scope.start-1,scope.end-wiggle),to:scope.end+wiggle,sort:'DESC',limit:100
           },signal);
           if (!Array.isArray(boundary.attacks) || boundary.attacks.length>100) throw new Error();
-          attacks.push(...boundary.attacks.filter(x=>whole(x?.id,true)&&whole(x.ended)&&x.ended>scope.end&&x.ended<=scope.end+wiggle));
+          attacks.push(...boundary.attacks.filter(x=>whole(x?.id,true)&&whole(x.ended)&&x.ended>scope.end&&x.ended<=scope.end+wiggle&&!attacks.some(a=>a.id===x.id)));
           if (boundary.attacks.length===100 || boundary._metadata?.links?.prev) issues.push('The post-war boundary sample may be incomplete.');
         } catch (error) { checkAbort(signal); issues.push('Post-war boundary data was unavailable.'); }
       }
@@ -2029,7 +2224,7 @@ const WarPayoutAPI = (() => {
         }
       } catch (error) { checkAbort(signal); issues.push('Completed chain history was unavailable.'); }
       if (live) issues.push('Live war sample; active chains may not appear in completed history.');
-      return {scope,attacks,chains,reports,issues,scanned:draft.scanned,pages:draft.pages,live,boundarySeconds:wiggle};
+      return {scope,attacks,baseAttackCount,chains,reports,issues,scanned:draft.scanned,pages:draft.pages,live,boundarySeconds:wiggle,official:draft.official,countPolicy:draft.countPolicy,countVerification:draft.countVerification,lossVerification:draft.lossVerification,recoveredLosses:draft.recoveredLosses,pendingLosses:draft.pendingLosses,boundaryCount:draft.boundaryCount};
     }
     return {listWars,loadWar,loadWarEvidence};
   }
@@ -2056,6 +2251,29 @@ const WarPayoutCache = (() => {
     const result=Object.fromEntries(['warId','factionId','opponentId','start','end'].map(field=>[field,integer(input[field],!['start','end'].includes(field))]));
     if(result.factionId===result.opponentId||(result.end&&result.end<result.start))fail();return result;
   }
+  // Older ranked-v2 snapshots only checked our outgoing hits. Never infer
+  // that the other faction's hits (our giveaway losses) were checked too.
+  const verified=report=>report?.live===false&&report.countPolicy==='ranked-v2'&&
+    report.countVerification==='matched'&&report.lossVerification==='matched'&&
+    (report.pendingLosses??0)===0;
+  const verification=value=>['matched','mismatch','unavailable'].includes(value)?value:'unavailable';
+  function verificationNote(report){
+    if(!report)return 'Load a war to review ranked hits and losses.';
+    if(report.live){
+      const n=report.pendingLosses||0;
+      return 'Live preview. '+(n?n+' possible '+(n===1?'loss awaits':'losses await')+' confirmation. ':'')+'Refresh after the war ends to check both sides.';
+    }
+    if(verified(report)){
+      const n=report.recoveredLosses||0;
+      return 'Hits and losses match Torn\u2019s final report.'+(n?' Includes '+n+' recovered '+(n===1?'loss.':'losses.'):'');
+    }
+    if(report.countPolicy!=='ranked-v2'||!report.lossVerification)return 'Older saved counts. Connect a key and refresh to verify both sides.';
+    if(report.countVerification==='mismatch'||report.lossVerification==='mismatch'){
+      const part=report.countVerification==='mismatch'?(report.lossVerification==='mismatch'?'Hits and losses':'Hits'):'Losses';
+      return part+' differ from Torn\u2019s final report. Refresh before payouts or draws.';
+    }
+    return 'Final verification is incomplete. Check faction API access and refresh before payouts or draws.';
+  }
   function clean(input){
     const selected=scope(input?.scope);
     if(!selected.end||typeof input.live!=='boolean'||!Array.isArray(input.rows)||input.rows.length>MAX_ROWS)fail();
@@ -2071,7 +2289,18 @@ const WarPayoutCache = (() => {
     if(unattributed+unknownResults>excluded||BigInt(excluded)+Object.values(sums).reduce((a,b)=>a+b,0n)!==BigInt(scanned)||pages>250)fail();
     if(!Array.isArray(input.caches)||input.caches.length>100)fail();
     const caches=input.caches.map(item=>({id:integer(item?.id,true),name:text(item.name,'Cache'),quantity:integer(item.quantity),price:0}));
-    return {scope:selected,opponentName:text(input.opponentName,`Faction ${selected.opponentId}`),live:input.live,rows,totals,excluded,unattributed,unknownResults,scanned,pages,caches,savedAt:integer(input.savedAt,true),coverageStatus:'unverified',coverage:'Draft from available API logs; completeness is unverified.'};
+    const ranked={};
+    if(input.countPolicy==='ranked-v2'){
+      ranked.countPolicy='ranked-v2';
+      ranked.countVerification=input.live?'unavailable':verification(input.countVerification);
+      ranked.boundaryCount=integer(input.boundaryCount??0);
+      if(input.lossVerification!==undefined)ranked.lossVerification=input.live?'unavailable':verification(input.lossVerification);
+      const recovered=integer(input.recoveredLosses??0),pending=integer(input.pendingLosses??0);
+      if(recovered>totals.losses||recovered&&ranked.lossVerification!=='matched'||pending&&ranked.lossVerification==='matched')fail();
+      if(recovered)ranked.recoveredLosses=recovered;
+      if(pending)ranked.pendingLosses=pending;
+    }
+    return {scope:selected,opponentName:text(input.opponentName,`Faction ${selected.opponentId}`),live:input.live,rows,totals,excluded,unattributed,unknownResults,scanned,pages,caches,savedAt:integer(input.savedAt,true),coverageStatus:'unverified',coverage:'Draft from available API logs; completeness is unverified.',...ranked};
   }
   function archive(value){
     if(value===null||value===undefined)return{version:1,records:[]};
@@ -2139,7 +2368,7 @@ const WarPayoutCache = (() => {
     function remove(factionId,warId){return mutate(base=>{const id=key({factionId:integer(factionId,true),warId:integer(warId,true)});return{version:1,records:base.records.filter(record=>key(record.scope)!==id)};});}
     return{load,list,get:lookup,put,remove};
   }
-  return{createCache,message};
+  return{createCache,message,verified,verificationNote};
 })();
 
 'use strict';
@@ -2825,6 +3054,8 @@ const WarPayoutRaffle = (() => {
   }
   function draw(snapshot,settings,crypto,now=Date.now){
     if(snapshot?.live!==false)fail('Draws require a completed, nonlive war snapshot.');
+    if(snapshot.countPolicy!=='ranked-v2'||snapshot.countVerification!=='matched'||snapshot.lossVerification!=='matched'||(snapshot.pendingLosses??0)!==0)
+      fail('Refresh the finished war and verify hits and losses before drawing.');
     const createdAt=integer(now(),'Draw time',true),scope=cleanScope(snapshot.scope,createdAt),result=pool(snapshot.rows,settings);
     if(result.settings.winners>result.entries.length)fail('Winner count exceeds eligible members.');
     const remaining=[...result.entries],winners=[];let poolTickets=result.total;
@@ -3132,7 +3363,7 @@ function createWarPayoutRaffleUI({doc,env,readSnapshot,isActive}) {
     renderWinners();
 
     const prior=records.some(record=>key(record.scope)===scopeKey);
-    $('new').disabled=!ready||busy||saveUncertain||!!refreshRequest||!snapshot||!prior||snapshot.live||newFor===scopeKey;
+    $('new').disabled=!ready||busy||saveUncertain||!!refreshRequest||!WarPayoutCache.verified(snapshot)||!prior||newFor===scopeKey;
     $('draw').disabled=true;currentPool=null;renderedExportSettings=null;
     $('odds').querySelector('tbody').replaceChildren();
     if(!ready){
@@ -3142,11 +3373,11 @@ function createWarPayoutRaffleUI({doc,env,readSnapshot,isActive}) {
     if(!snapshot){$('summary').textContent='Load a war from Calculate to preview tickets.';note('Saved draws remain available in history.');return;}
     try{
       const rules=settings(),pool=R.pool(snapshot.rows,rules);currentPool=pool;renderedExportSettings=JSON.stringify(rules);
-      $('summary').textContent=`${pool.entries.length} eligible members · ${pool.total.toLocaleString()} tickets${snapshot.live?' · live preview':''}`;
+      $('summary').textContent=`${pool.entries.length} eligible member${pool.entries.length===1?'':'s'} · ${pool.total.toLocaleString()} ticket${pool.total===1?'':'s'}${snapshot.live?' · live preview':WarPayoutCache.verified(snapshot)?'':' · preview only'}`;
       const body=$('odds').querySelector('tbody');
       for(const entry of pool.entries){const row=el('tr');row.append(el('td',`${entry.name} [${entry.id}]`),el('td',String(entry.tickets)),el('td',R.firstPickLabel(entry.tickets,pool.total)));body.append(row);}
       if(saveUncertain){note('Could not verify the saved raffle. Use Refresh saved draws before drawing again.');return;}
-      if(snapshot.live){note('Live war: odds preview only. Load completed counts before drawing.');return;}
+      if(!WarPayoutCache.verified(snapshot)){note(WarPayoutCache.verificationNote(snapshot));return;}
       if(!pool.entries.length){note('No member meets these ticket rules. Set a positive weight or lower the minimum.');return;}
       if(pool.settings.winners>pool.entries.length){note('Winner count exceeds eligible members. Lower the number of winners.');return;}
       if(typeof env.crypto?.getRandomValues!=='function'){note('Secure random generation is unavailable. Draws are disabled.');return;}
@@ -3181,7 +3412,9 @@ function createWarPayoutRaffleUI({doc,env,readSnapshot,isActive}) {
   function trusted(event){return event.isTrusted&&event.detail<=1&&!busy&&!refreshRequest&&foreground();}
   async function draw(event){
     if(!trusted(event)||!ready||$('draw').disabled)return;
-    const snapshot=readSnapshot(),selection=settings(),token=++revision,previousDrawId=newFor===scopeKey?newAfter:null;
+    const snapshot=readSnapshot();
+    if(!WarPayoutCache.verified(snapshot)||snapshot!==renderedSnapshot||renderedExportSettings!==exportSettings()){render();return;}
+    const selection=settings(),token=++revision,previousDrawId=newFor===scopeKey?newAfter:null;
     const stillCurrent=()=>foreground()&&revision===token&&readSnapshot()===snapshot;
     let feedback=null;busy=true;render();
     try{
@@ -3204,7 +3437,7 @@ function createWarPayoutRaffleUI({doc,env,readSnapshot,isActive}) {
     }
   }
   function newDraw(event){
-    if(!trusted(event)||!readSnapshot()||readSnapshot().live)return;
+    if(!trusted(event)||$('new').disabled||!WarPayoutCache.verified(readSnapshot())||readSnapshot()!==renderedSnapshot)return;
     if(!win.confirm('Start another raffle for this war? The previous saved draw will remain in history.'))return;
     newFor=scopeKey;newAfter=records.find(record=>key(record.scope)===scopeKey)?.id||null;revision++;render();
   }
@@ -4120,7 +4353,7 @@ const WarReportAudit = (() => {
     let invalid = 0, duplicates = 0;
     const token = a => JSON.stringify([
       a?.started,a?.ended,identified(a?.attacker),side(a?.attacker),identified(a?.defender),side(a?.defender),
-      a?.defender?.factionless===true,a?.result,a?.chain,a?.is_ranked_war,a?.respect_gain
+      a?.defender?.factionless===true,a?.result,a?.chain,a?.is_ranked_war,a?.is_interrupted,a?.respect_gain
     ]);
     for (const a of attacks) {
       const ai = id(a?.id);
@@ -4194,7 +4427,11 @@ const WarReportAudit = (() => {
         row.classification='non-win';counts.nonWin++;continue;
       }
       if (df===opponentId) {
-        if (isRanked===true) { row.classification='war';counts.war++; }
+        if (isRanked===true) {
+          if(a.is_interrupted===true||a.respect_gain===0){row.classification='non-win';row.reason='ranked-non-scoring';counts.nonWin++;continue;}
+          if(a.is_interrupted!==false||typeof a.respect_gain!=='number'||!Number.isFinite(a.respect_gain)||a.respect_gain<0){review('ranked-score-unverified');continue;}
+          row.classification='war';counts.war++;
+        }
         else if (isRanked===false) {
           row.classification='opponent-unranked';row.reason=ended===end?'same-second-unranked':'ranked-credit-absent';counts.opponentUnranked++;
         } else { review('ranked-credit-unverified');continue; }
@@ -4550,6 +4787,7 @@ function installWarPayoutCalculator() {
     for (const name of ['list-wars','load','war']) $(name).disabled=value||(name==='load'&&!$('war').value);
     $('cancel-load').hidden=!value;
     dialog.setAttribute('aria-busy',String(value));
+    creditUI?.refresh();
     raffleUI?.refresh();
   }
   function clearSnapshot() { resetReview();snapshot=null;current=null;reportSource='';updateCoverage();recalculate(); }
@@ -4656,7 +4894,7 @@ function installWarPayoutCalculator() {
     if (!snapshot) { if($('war-counts'))$('war-counts').textContent='War details';$('coverage').textContent='Load a war to calculate each player\u2019s payout. Planning estimates can use expected counts.'; return; }
     const totals=snapshot.totals;
     if($('war-counts'))$('war-counts').textContent=`${totals.hits} hits · ${totals.losses} losses · ${snapshot.rows.length} ${snapshot.rows.length===1?'player':'players'}`;
-    $('coverage').textContent=`War #${snapshot.scope.warId}: ${totals.hits} war hits · ${totals.losses} losses to enemy · ${snapshot.scanned} attacks checked across ${snapshot.pages} pages. ${snapshot.live?'Live war: counts so far. ':''}${snapshot.excluded} outside/nonpaying attacks excluded, including ${snapshot.unattributed||0} unattributed and ${snapshot.unknownResults||0} unknown outcomes. Draft from available API logs; completeness is unverified.`;
+    $('coverage').textContent=`War #${snapshot.scope.warId}: ${totals.hits} war hits · ${totals.losses} losses to enemy. ${snapshot.live?'Live war. ':''}${WarPayoutCache.verificationNote(snapshot)} ${snapshot.scanned} attacks checked across ${snapshot.pages} pages. ${snapshot.excluded} excluded, including ${snapshot.unattributed||0} unattributed and ${snapshot.unknownResults||0} unknown outcomes.`;
   }
   function renderRows(result, rates) {
     const columns=['hits','losses',...metrics.slice(2).filter(metric=>rates[metric]>0)];
@@ -4705,8 +4943,12 @@ function installWarPayoutCalculator() {
       renderRows(result,rates);
       const planning=rough&&$('count-source').value==='expected';
       $('table-note').textContent=planning?'Table uses loaded player counts and the chosen rates. Expected totals are for planning; switch to loaded counts to export player payouts.':rough?'Estimated values and the chosen fixed rates; unsold caches are not actual profit.':'Payouts use the chosen fixed rates. A shortfall does not change anyone\u2019s rate.';
-      current={result,context:{reportStatus:'Draft — API log completeness unverified',warId:snapshot?.scope.warId||'',opponent:snapshot?.opponentName||'',start:snapshot?.scope.start||'',end:snapshot?.scope.end||'',mode:rough?'Cache estimate':'Actual profit',coverage:snapshot?.coverage||'Not loaded',coverageStatus:snapshot?.coverageStatus||'not-loaded',live:!!snapshot?.live,unattributed:snapshot?.unattributed||0,unknownResults:snapshot?.unknownResults||0,cutMode,cutValue,countSource:rough?$('count-source').value:'loaded',...(rough?cacheInput():{})}};
-      const canExport=!!snapshot&&!planning;
+      current={result,context:{reportStatus:snapshot?.live?'Live preview':WarPayoutCache.verified(snapshot)?'Draft with verified hits and losses. Full log completeness unverified.':'Draft pending verification',warId:snapshot?.scope.warId||'',opponent:snapshot?.opponentName||'',start:snapshot?.scope.start||'',end:snapshot?.scope.end||'',mode:rough?'Cache estimate':'Actual profit',coverage:snapshot?.coverage||'Not loaded',coverageStatus:snapshot?.coverageStatus||'not-loaded',live:!!snapshot?.live,unattributed:snapshot?.unattributed||0,unknownResults:snapshot?.unknownResults||0,
+        countVerification:snapshot?.countVerification||'unavailable',lossVerification:snapshot?.lossVerification||'unavailable',
+        recoveredLosses:snapshot?.recoveredLosses||0,pendingLosses:snapshot?.pendingLosses||0,countPolicy:snapshot?.countPolicy||'legacy',
+        cutMode,cutValue,countSource:rough?$('count-source').value:'loaded',...(rough?cacheInput():{})}};
+      const canExport=!planning&&(WarPayoutCache.verified(snapshot)||snapshot?.live&&snapshot.countPolicy==='ranked-v2'&&snapshot.lossVerification==='unavailable');
+      if(snapshot&&!planning&&!WarPayoutCache.verified(snapshot))$('table-note').textContent=WarPayoutCache.verificationNote(snapshot);
       $('copy').disabled=!canExport;$('csv').disabled=!canExport;$('sheet').disabled=$('sheet-png').disabled=$('sheet-forum-png').disabled=$('copy-forum-png').disabled=$('forum-sheet').disabled=!canExport||!result.rows.length;
     } catch (error) { $('validation').textContent=error.message; }
     creditUI?.refresh();
@@ -4820,7 +5062,7 @@ function installWarPayoutCalculator() {
           let data;
           try{data=JSON.parse(response.responseText);}catch(_){throw publicError('Torn returned an unreadable response. Try loading again.');}
           if(!data||typeof data!=='object')throw publicError('Torn returned an unexpected response.');
-          if(data.error) {const code=Number(data.error.code);throw publicError([2,16].includes(code)?'Torn rejected the API key. Check your key.':[7,10].includes(code)?'This key needs faction attack access and faction API permission.':code===5?'Torn API rate limit reached. Wait before loading again.':'Torn API could not provide this data (code '+(Number.isInteger(code)?code:'unknown')+').');}
+          if(data.error) {const code=Number(data.error.code);throw publicError([2,16].includes(code)?'Torn rejected the API key. Check your key.':[7,10].includes(code)?'Check faction API permission and access to basic, rankedwars, attacks and rankedwarreport.':code===5?'Torn API rate limit reached. Wait before loading again.':'Torn API could not provide this data (code '+(Number.isInteger(code)?code:'unknown')+').');}
           finish(null,data);
         } catch(error) {finish(error);}
       };
@@ -4867,7 +5109,7 @@ function installWarPayoutCalculator() {
     const notes=[...e.issues, ...(chain.issues.length ? ['Some chain evidence could not be reconciled.'] : []),...(boundedRules.stopAt!==reportRules.stopAt?['The stop time is outside this war snapshot; stop tags are not applied.']:[])];
     reviewUI.render({scope:e.scope,rules:reportRules,chains:chain.chains,rows:audit.rows,counts:audit.counts,coverage:{
       status:reportJob?'loading':'partial',
-      message:reportJob?'Refreshing report evidence…':(reportError?reportError+' Showing the prior sample. ':'')+e.scanned+' attacks across '+e.pages+(e.pages===1?' page.':' pages.')+' Coverage unverified. '+notes.slice(0,4).join(' ')
+      message:reportJob?'Refreshing report evidence…':(reportError?reportError+' Showing the prior sample. ':'')+e.scanned+' attacks across '+e.pages+(e.pages===1?' page.':' pages.')+' '+WarPayoutCache.verificationNote(e)+' '+notes.slice(0,4).join(' ')
     }});
   }
   async function loadReview() {
@@ -4909,7 +5151,13 @@ function installWarPayoutCalculator() {
     run(async(signal,token)=>{
       await hydrateCache();if(token!==generation||!awake())return;
       const saved=!force&&cacheLoaded?warCache.get(war):null;
-      if(saved){showReport(saved,'Cached');status(saved.live?'Saved live preview. Refresh to scan for updated counts.':'');return;}
+      if(saved&&(WarPayoutCache.verified(saved)||!key()||
+          saved.live&&saved.countPolicy==='ranked-v2'&&saved.lossVerification==='unavailable')){
+        showReport(saved,'Cached');
+        status(saved.live?'Saved live preview. Refresh to scan for updated counts.':
+          WarPayoutCache.verified(saved)?'':'Preview only. Connect a key and refresh the war.');
+        return;
+      }
       let selected=war;
       {
         status('Checking the war\u2019s current status…');
@@ -4929,7 +5177,7 @@ function installWarPayoutCalculator() {
       try{
         await warCache.put(selected,report);
         if(token!==generation||!awake())return;
-        cacheIssue='';snapshot=warCache.get(selected);reportSource='Saved';updateCoverage();renderWars(selected);
+        cacheIssue='';snapshot=warCache.get(selected);reportSource='Saved';updateCoverage();renderWars(selected);recalculate();
         status(selected.end?'':'Live preview saved. Refresh scans for updated counts.');
       }catch(error){if(token===generation&&awake()){cacheIssue=WarPayoutCache.message(error);renderWars(selected);status(cacheIssue);}}
     });
@@ -4996,7 +5244,7 @@ function installWarPayoutCalculator() {
     const field=(name,label,value=0)=>`<label id="twpc-${name}-field" for="twpc-${name}">${label}<input id="twpc-${name}" type="number" min="0" step="1" inputmode="numeric" value="${value}"></label>`;
     dialog.innerHTML=`<header><div><h2 id="twpc-title">War Report</h2><small>Enemy-only counts · standalone Hub tool</small></div><button id="twpc-close" aria-label="Close calculator">×</button></header>
     <div class="twpc-content"><section><h3>1 · War</h3><label for="twpc-war">Ranked war<select id="twpc-war"><option value="">Load recent wars</option></select></label><div class="twpc-actions"><button id="twpc-list-wars">Load recent wars</button><button id="twpc-load" class="twpc-primary">Load war data</button><button id="twpc-cancel-load" hidden>Cancel loading</button></div><p id="twpc-coverage"></p>
-    <details id="twpc-connection"><summary>API connection</summary><p id="twpc-key-state"></p><label for="twpc-key">Personal Torn API key<input id="twpc-key" type="password" maxlength="16" autocomplete="new-password" spellcheck="false" placeholder="Enter a replacement key"></label><label class="twpc-checkbox"><input id="twpc-remember-key" type="checkbox">Remember this personal fallback</label><div class="twpc-actions"><button id="twpc-use-key">Use personal key</button><button id="twpc-forget-key">Forget personal key</button></div><p id="twpc-storage-note"></p><p>Requires a Torn key with faction attacks access and faction API permission. Approve this calculator separately in Hub API Keys to use a shared key.</p></details></section>
+    <details id="twpc-connection"><summary>API connection</summary><p id="twpc-key-state"></p><label for="twpc-key">Personal Torn API key<input id="twpc-key" type="password" maxlength="16" autocomplete="new-password" spellcheck="false" placeholder="Enter a replacement key"></label><label class="twpc-checkbox"><input id="twpc-remember-key" type="checkbox">Remember this personal fallback</label><div class="twpc-actions"><button id="twpc-use-key">Use personal key</button><button id="twpc-forget-key">Forget personal key</button></div><p id="twpc-storage-note"></p><p>Final checks require faction API permission and the basic, rankedwars, attacks and rankedwarreport selections. Chain evidence also uses chains and chainreport. Approve this calculator separately in Hub API Keys to use a shared key.</p></details></section>
     <section><h3>2 · Profit and faction cut</h3><div class="twpc-grid"><label for="twpc-mode">Calculator mode<select id="twpc-mode" aria-describedby="twpc-mode-help"><option value="actual">Actual profit</option><option value="estimate">Planning estimate</option></select></label><label for="twpc-cut-mode">Faction cut type<select id="twpc-cut-mode"><option value="amount">Dollar amount</option><option value="percent">Percent</option></select></label>${field('cut','Faction cut',0)}</div>
     <p id="twpc-mode-help" class="twpc-mode-help"></p>
     <div id="twpc-actual" class="twpc-grid twpc-two" style="margin-top:12px">${field('profit','Total war profit ($)',0)}</div>
@@ -5012,7 +5260,7 @@ function installWarPayoutCalculator() {
     $('war').after(node('small','Choose a war to load its attacks automatically.'));
     const calculatorContent=dialog.querySelector('.twpc-content');calculatorContent.id='twpc-calculator-panel';
     creditUI=createWarPayoutCreditUI({dialog,env,awake,isOpen:()=>!!shell?.ui.getState().active,onMessage:status,nativeAdapter:createWarPayoutNativeCreditAdapter({doc:document,win:window,awake:()=>awake()&&!!creditUI?.isActive()}),readDraft:()=>{
-      if(!snapshot||!current||$('mode').value!=='actual')return null;
+      if(job||!WarPayoutCache.verified(snapshot)||!current||$('mode').value!=='actual')return null;
       return {scope:snapshot.scope,live:snapshot.live,mode:'actual',coverage:'unverified',result:current.result};
     }});
     raffleUI=createWarPayoutRaffleUI({doc:document,env,readSnapshot:()=>snapshot,isActive:()=>awake()&&selectedTab==='raffle'&&!job});dialog.append(raffleUI.panel);
