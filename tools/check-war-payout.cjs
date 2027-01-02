@@ -5,10 +5,11 @@ function run(args){const result=cp.spawnSync(process.execPath,args,{cwd:root,enc
 try{
  for(const file of fs.readdirSync(path.join(root,'lib')).filter(file=>/^war-payout-.*\.(?:cjs|js)$/.test(file)))run(['--check','lib/'+file]);
  run(['--check','Torn_War_Payout_Calculator.user.js']);
- for(const file of ['domain','api','cache','credits','raffle'])run(['test/war-payout-'+file+'.test.cjs']);
+ for(const file of fs.readdirSync(path.join(root,'test')).filter(file=>/^war-.*\.test\.cjs$/.test(file)))run(['--test','test/'+file]);
  if(process.argv.includes('--browser')){
   for(const file of ['calculator','member-credits','native-credit','readiness','cache','shared-ui','cancel','raffle'])run(['test/browser/war-payout-'+file+'.cjs']);
   run(['test/browser/war-payout-readiness.cjs','--lock-errors']);
+  for(const file of ['war-prewar-regression','war-score-cutoff-browser','war-supply-reimburse','war-verified-raffle'])run(['test/browser/'+file+'.cjs']);
  }
  console.log('PASS '+passed+' payout syntax, contract'+(process.argv.includes('--browser')?' and real Brave browser':'')+' checks');
 }catch(error){console.error(error.message);process.exitCode=1;}

@@ -27,7 +27,7 @@ async function main(){
      const p=url.searchParams;
      reply.attacks=reply.attacks.filter(a=>a.ended>=Number(p.get('from'))&&a.ended<=Number(p.get('to'))&&(p.get('filters')!=='incoming'||a.defender.faction.id===10));
     }
-    if(part==='rankedwars'&&window.live)reply.rankedwars[0].end=0;
+    if(part==='rankedwars'&&window.live){reply.rankedwars[0].end=0;reply.rankedwars[0].id=100;}
     const timer=setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(reply)}),5);return{abort:()=>clearTimeout(timer)};};
   },fixture);
   await page.evaluate(code=>(0,eval)(code),hub);await page.evaluate(code=>(0,eval)(code),source);
@@ -59,7 +59,7 @@ async function main(){
    }
   }
   assert.equal(await page.evaluate(()=>calls.length),callsBeforeThemes);assert.equal(await page.evaluate(()=>values['twpc-raffle-draws-v1']),historyBeforeThemes);assert.equal(await page.textContent('#twpc-raffle-results'),resultsBeforeThemes);assert.equal(await page.textContent('#twpc-total'),payout);
-  await page.setViewportSize({width:1920,height:1080});await page.click('#twpc-tab-calculator');await page.evaluate(()=>{window.live=true;});await page.click('#twpc-list-wars');await page.selectOption('#twpc-war','99');await page.waitForFunction(()=>document.getElementById('twpc-coverage').textContent.includes('Live war'));
+  await page.setViewportSize({width:1920,height:1080});await page.click('#twpc-tab-calculator');await page.evaluate(()=>{window.live=true;});await page.click('#twpc-list-wars');await page.waitForSelector('#twpc-war option[value="100"]',{state:'attached'});await page.selectOption('#twpc-war','100');await page.waitForFunction(()=>document.getElementById('twpc-coverage').textContent.includes('Live preview')).catch(async e=>{console.log('LIVE DIAGNOSTIC',await page.textContent('#twpc-status'),await page.textContent('#twpc-coverage'));throw e;});
   await page.click('#twpc-tab-raffle');assert.equal(await page.locator('#twpc-raffle-draw').isDisabled(),true,'live snapshots only preview odds');assert.match(await page.textContent('#twpc-raffle-note'),/live|completed/i);
   assert.match(await page.textContent('#twpc-raffle-note'),/2 possible losses/i,'live unusual results await confirmation');
   await page.selectOption('#twpc-raffle-preset','losses');

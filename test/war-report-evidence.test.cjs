@@ -32,3 +32,25 @@ test('faction key mismatch stops before private attack scan; foreign chain evide
 test('cancelled audit starts no requests',async()=>{
  const {api,calls}=setup();const c=new AbortController();c.abort();await a.rejects(()=>api.loadWarEvidence(scope,c.signal),{name:'AbortError'});a.equal(calls.length,0);
 });
+test('documented explicit-null defender survives evidence loading and earns only report flags',async()=>{
+ const {classifyWarHits}=require('../lib/war-report-audit.cjs');
+ const outside={...hit(5,170,false),defender:{id:3,name:'Synthetic 3',faction:null}};
+ const opponent=hit(4,140);
+ const api=WarPayoutAPI.createClient({delayMs:0,request:async(path,params)=>{
+  if(path==='/faction/basic')return {basic:{id:12}};
+  if(path==='/faction/attacks')return {attacks:params.from>=195?[]:[opponent,outside],_metadata:{links}};
+  if(path==='/faction/12/chains')return {chains:[{id:24,start:101,end:190,chain:5}]};
+  if(path==='/faction/24/chainreport')return {chainreport:{id:24,faction_id:12,start:101,end:190,bonuses:[]}};
+  if(path==='/faction/51/rankedwarreport')return {rankedwarreport:{factions:[]}};
+  throw Error('unexpected route');
+ }});
+ const before=await api.loadWar(scope);
+ const evidence=await api.loadWarEvidence(scope);
+ a.equal(evidence.attacks.find(x=>x.id===5).defender.faction,null);
+ const report=classifyWarHits(evidence.attacks,{...scope,chainGoal:4,chains:[{id:24,start:101,end:190,length:5}]});
+ a.equal(report.counts.outside,1);
+ a.equal(report.counts.pastGoal,1);
+ a.equal(report.counts.chainSupport,1);
+ a.equal(before.totals.hits,1);
+ a.deepEqual(await api.loadWar(scope),before);
+});

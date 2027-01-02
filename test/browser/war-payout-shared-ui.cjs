@@ -35,10 +35,10 @@ async function main(){
   await page.fill('#twpc-profit','1000');await page.fill('#twpc-rate-hits','100');
   assert.equal(await page.textContent('#twpc-total'),'$200');
   await page.evaluate(()=>{window.originalProfit=document.getElementById('twpc-profit');window.originalTotal=document.getElementById('twpc-total');});
-  await page.click('#twpc-tab-credits');await page.check('#twpc-credit-reviewed');await page.click('#twpc-credit-lock');
+  await page.click('#twpc-tab-calculator');await page.click('#twpc-tab-credits');await page.check('#twpc-credit-reviewed');await page.click('#twpc-credit-lock');
   await page.waitForFunction(()=>document.querySelectorAll('#twpc-credit-members tbody tr').length===2);
   assert.equal(await page.isDisabled('#twpc-credit-next'),true,'no native form means no credit submission');
-  await page.click('#twpc-tab-calculator');await page.fill('#twpc-rate-hits','200');await page.click('#twpc-tab-credits');
+  await page.click('#twpc-tab-calculator');await page.fill('#twpc-rate-hits','200');await page.click('#twpc-tab-calculator');await page.click('#twpc-tab-credits');
   assert.match(await page.textContent('#twpc-credit-summary'),/Pending \$200/,'locked amounts survive calculation edits');
   assert.equal(await page.isChecked('#twpc-credit-reviewed'),false,'changed inputs require fresh review');
   await page.click('#twpc-tab-calculator');
@@ -99,11 +99,11 @@ async function main(){
    }
    location.hash='/tab=controls';
   });
-  await page.waitForFunction(()=>document.getElementById('twpc-dialog').hidden);await open();await page.click('#twpc-tab-credits');
+  await page.waitForFunction(()=>document.getElementById('twpc-dialog').hidden);await open();await page.click('#twpc-tab-calculator');await page.click('#twpc-tab-credits');
   await page.waitForFunction(()=>!document.getElementById('twpc-credit-next').disabled);
   await page.click('#twpc-settings-toggle');
   assert.equal(await page.isDisabled('#twpc-credit-next'),true,'leaving Pay members releases credit ownership immediately');
-  await page.click('#twpc-tab-credits');await page.waitForFunction(()=>!document.getElementById('twpc-credit-next').disabled);
+  await page.click('#twpc-tab-calculator');await page.click('#twpc-tab-credits');await page.waitForFunction(()=>!document.getElementById('twpc-credit-next').disabled);
   await page.click('#twpc-credit-next');await page.waitForFunction(()=>document.getElementById('twpc-credit-summary').textContent.includes('1/2'));
   assert.equal(await page.locator('body').getAttribute('data-native-saves'),'1','one trusted click saves one synthetic member');
   assert.equal(await page.locator('[class*=editBalanceWrap]').first().evaluate(e=>e.firstChild.textContent),'$110.25','uses locked amount and preserves existing balance cents');

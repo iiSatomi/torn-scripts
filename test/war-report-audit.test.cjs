@@ -17,15 +17,39 @@ test('different opponent/goal/stop dimensions can apply to the same unique confi
     ['war',true,false,false,false],['outside',false,true,true,true]]);
   assert.equal(result.counts.duplicates,1);
 });
-test('factionless must be explicit; missing defender faction, unconfirmed outgoing and contradictory flags are review',()=>{
-  const result=run([hit(1,{defender:{id:5,faction:null},is_ranked_war:false}),
-    hit(2,{defender:{id:5,faction:null,factionless:true},is_ranked_war:false}),
-    hit(3,{attacker:null}),hit(4,{defender:p(5,3),is_ranked_war:true}),
-    hit(5,{attacker:p(5,2),defender:p(4,1)}),
-    hit(6,{attacker:{faction:{id:1}},defender:p(5,3),is_ranked_war:false})]);
-  assert.deepEqual(result.rows.map(r=>r.classification),['review','outside','review','review','outside']);
+test('explicit null affiliation from Torn v2 is outside only for an identified defender and non-ranked hit',()=>{
+  const result=run([
+    hit(1,{defender:{id:5,faction:null},is_ranked_war:false,chain:1001}),
+    hit(2,{defender:{id:5,faction:null},is_ranked_war:false,chain:0}),
+    hit(3,{defender:{id:5,faction:null},is_ranked_war:false,chain:null}),
+    hit(4,{defender:{id:5},is_ranked_war:false}),
+    hit(5,{defender:{id:5,faction:{},factionless:true},is_ranked_war:false}),
+    hit(6,{defender:{faction:null},is_ranked_war:false}),
+    hit(7,{defender:{id:5,faction:null},is_ranked_war:true}),
+    hit(8,{defender:{id:5,faction:null},is_ranked_war:undefined}),
+    hit(9,{attacker:null}),hit(10,{defender:p(5,3),is_ranked_war:true}),
+    hit(11,{attacker:p(5,2),defender:p(4,1)}),
+    hit(12,{attacker:{faction:{id:1}},defender:p(5,3),is_ranked_war:false})]);
+  assert.deepEqual(result.rows.filter(r=>r.classification==='outside').map(r=>r.id),[1,2,3,12]);
+  assert.equal(result.counts.review,7);
+  assert.equal(result.counts.pastGoal,1);
+  assert.equal(result.counts.chainSupport,1);
   assert.equal(result.counts.unattributedOutside,1);
-  assert.equal(result.rows.find(r=>r.id===3).attackerId,null);
+  assert.equal(result.rows.find(r=>r.id===9).attackerId,null);
+});
+test('explicit null and omitted or malformed affiliation conflict in either duplicate order',()=>{
+  const known=hit(1,{defender:{id:5,faction:null},is_ranked_war:false,chain:1001});
+  for (const defender of [{id:5}, {id:5,faction:undefined}, {id:5,faction:{}}]) {
+    const unknown={...known,defender};
+    for(const pair of [[known,unknown],[unknown,known]]) {
+      const result=run(pair);
+      assert.equal(result.rows[0].reason,'duplicate-conflict');
+      assert.equal(result.counts.outside,0);
+      assert.equal(result.counts.chainSupport,0);
+      assert.equal(result.counts.pastGoal,0);
+    }
+  }
+  assert.equal(run([known,{...known}]).counts.outside,1);
 });
 test('ranked boundary, same-second unranked, true post-war, and missing pagination data remain distinct',()=>{
   const result=run([

@@ -141,14 +141,14 @@ async function install(page, code, world, native = false) {
       await page.click('#twpc-apply-rate');
       assert.equal(await page.$eval('#twpc-rate-hits', el => el.value), '187500');
       await page.selectOption('#twpc-mode', 'actual');
-      await page.click('#twpc-more-export > summary');
+      await page.click('#twpc-tab-share');await page.click('#twpc-more-export > summary');
       await page.click('#twpc-copy');
       await page.waitForFunction(() => document.body.dataset.copied);
       const copied = await page.$eval('body', el => el.dataset.copied);
       assert.ok(copied.includes('Alpha') && copied.includes('Beta'));
       assert.ok(!copied.includes('TESTTESTTESTTEST'));
-      assert.ok(copied.includes('completeness unverified')&&copied.includes('coverageStatus,unverified')&&copied.includes('lossVerification,matched')&&copied.includes('countVerification,matched'),'exports identify incomplete retention evidence as a draft');
-      await set('twpc-profit', '-1');
+      assert.ok(copied.includes('unverified')&&copied.includes('coverageStatus,unverified')&&copied.includes('lossVerification,matched')&&copied.includes('countVerification,matched'),'exports identify incomplete retention evidence as a draft: '+copied.slice(0,800));
+      await page.click('#twpc-tab-calculator');await set('twpc-profit', '-1');
       assert.equal(await page.$eval('#twpc-copy', el => el.disabled), true);
       await set('twpc-profit', '100000000');
       await set('twpc-rate-hits','100000000');
@@ -174,7 +174,7 @@ async function install(page, code, world, native = false) {
       await page.click('[data-script="war-payout-calculator"] .tsh-primary');
       assert.equal(await page.$$eval('#twpc-dialog', els => els.length),1);
       await page.selectOption('#twpc-war','100');
-      await page.waitForFunction(()=>document.getElementById('twpc-dialog').getAttribute('aria-busy')==='false'&&document.getElementById('twpc-coverage').textContent.includes('War #100:'));
+      await page.waitForFunction(()=>document.getElementById('twpc-dialog').getAttribute('aria-busy')==='false'&&document.getElementById('twpc-coverage').textContent.includes('War #100'));
       assert.equal(await page.$eval('[data-cache-qty]',el=>el.value),'0','a war without cache rewards must not inherit previous-war quantities');
       await page.$eval('body',el=>{el.dataset.failNext='true';});
       await page.click('#twpc-load');

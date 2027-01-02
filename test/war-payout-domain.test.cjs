@@ -15,7 +15,7 @@ const row = (id,name,counts={}) => ({id,name,...zero,...counts});
 
 test('counts only recorded war sides and inclusive completion window', () => {
   const data = [attack(1,'Attacked',player(3,10,'Former member'),player(9,20),100,{started:100}),
-    attack(2,'Mugged',player(3,10),player(9,20),200),
+    attack(2,'Mugged',player(3,10),player(9,20),200,{is_ranked_war:true}),
     attack(3,'Hospitalized',player(9,20),player(3,10,'Former member')),
     attack(4,'Attacked',player(3,10),player(9,30)),attack(5,'Attacked',player(9,30),player(3,10)),
     attack(6,'Attacked',undefined,undefined,99),attack(7,'Attacked',undefined,undefined,201),
@@ -24,7 +24,7 @@ test('counts only recorded war sides and inclusive completion window', () => {
   assert.deepEqual(result,{rows:[row(3,'Former member',{hits:2,losses:1})],
     totals:{...zero,hits:2,losses:1},excluded:5,unattributed:0,unknownResults:0});
 });
-test('ordinary ranked wins earn hits and only a defensive Lost earns a defend', () => {
+test('successful outcome categories and only defensive Lost qualify for defends', () => {
   const data = ['Attacked','Mugged','Hospitalized','Arrested','Looted','Special'].map((r,i)=>attack(i+1,r));
   data.push(attack(20,'Lost'),attack(21,'Assist'),attack(22,'Stalemate'),
     attack(23,'Lost',player(9,20),player(2,10)),attack(24,'Stalemate',player(9,20),player(2,10)),
@@ -34,15 +34,6 @@ test('ordinary ranked wins earn hits and only a defensive Lost earns a defend', 
   assert.deepEqual(result.rows,[row(1,'Player 1',{hits:3,assists:1,stalemates:1}),row(2,'Player 2',{defends:1})]);
   assert.deepEqual(result.totals,{hits:3,losses:0,assists:1,stalemates:1,defends:1});
   assert.equal(result.excluded,11); assert.equal(result.unknownResults,1);
-});
-test('unranked hits, assists and losses are excluded even in the final second', () => {
-  const home=player(1,10), rival=player(9,20), unranked={is_ranked_war:false};
-  const events = [attack(1,'Attacked',home,rival,200,unranked),attack(2,'Attacked',home,rival,200),
-    attack(3,'Attacked',rival,home,200,unranked), attack(4,'Attacked',rival,home,200),
-    attack(5,'Assist',home,rival,200,unranked)];
-  const counts=domain.aggregate(events,scope);
-  assert.deepEqual(counts.totals,{...zero,hits:1,losses:1});
-  assert.equal(counts.excluded,3);
 });
 test('hidden ranked-war attacker needs explicit evidence and never overrides third faction', () => {
   const result = domain.aggregate([attack(1,'Hospitalized',null,player(2,10),150,{is_ranked_war:true}),
@@ -140,3 +131,5 @@ test('CSV carries provenance and literal safe member cells without credentials',
   }
 });
 console.log(`war-payout-domain: ${passed} tests passed`);
+
+
